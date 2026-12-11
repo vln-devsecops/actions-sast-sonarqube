@@ -536,10 +536,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          ARTIFACT_NAME: sonar-baseline-${{ steps.refs.outputs.merge-base }}
+          BASE_REF: ${{ steps.pr-context.outputs.base-ref }}
+          TARGET_SHA: ${{ steps.refs.outputs.merge-base }}
         run: |
           found="$(python3 .sast-sonarqube/scripts/find_baseline_artifact.py \
-            --repo "$REPO" --name "$ARTIFACT_NAME" --dest "${RUNNER_TEMP}/sonar-pr/baseline-artifact")"
+            --repo "$REPO" --branch "$BASE_REF" --sha "$TARGET_SHA" --dest "${RUNNER_TEMP}/sonar-pr/baseline-artifact")"
           echo "found=${found}" >> "$GITHUB_OUTPUT"
 
       - name: "Look up baseline artifact (tier b: target branch current HEAD)"
@@ -548,10 +549,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          ARTIFACT_NAME: sonar-baseline-${{ steps.refs.outputs.target-head-sha }}
+          BASE_REF: ${{ steps.pr-context.outputs.base-ref }}
+          TARGET_SHA: ${{ steps.refs.outputs.target-head-sha }}
         run: |
           found="$(python3 .sast-sonarqube/scripts/find_baseline_artifact.py \
-            --repo "$REPO" --name "$ARTIFACT_NAME" --dest "${RUNNER_TEMP}/sonar-pr/baseline-artifact")"
+            --repo "$REPO" --branch "$BASE_REF" --sha "$TARGET_SHA" --dest "${RUNNER_TEMP}/sonar-pr/baseline-artifact")"
           echo "found=${found}" >> "$GITHUB_OUTPUT"
 
       - name: Record baseline resolution

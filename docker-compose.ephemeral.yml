@@ -14,7 +14,7 @@ name: sonarqube-community-ephemeral
 # after `sudo sysctl -w vm.max_map_count=262144`.
 services:
   postgres:
-    image: postgres:17.11-alpine
+    image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
     environment:
       POSTGRES_USER: sonar
       POSTGRES_PASSWORD: sonar
@@ -28,7 +28,7 @@ services:
       - sonar-ephemeral
 
   sonarqube:
-    image: sonarqube:26.8.0.126808-community
+    image: sonarqube:26.8.0.126808-community@sha256:9026624a61cd25542a402a9e7213dd7dbb39724ac9597e331e6b85362558c079
     depends_on:
       postgres:
         condition: service_healthy
@@ -57,10 +57,11 @@ services:
   # `scanner`). This entry exists purely so Dependabot's `docker` ecosystem
   # scan of this file also tracks and bumps the sonar-scanner-cli image that
   # scripts/run_scan.sh invokes via `docker run`. run_scan.sh reads the pinned
-  # tag back out of this file at run time (via `docker compose config
-  # --images --profile scanner`) so the version is declared exactly once.
+  # image reference back out of this file at run time (via `docker compose
+  # config --images --profile scanner`) so the version and digest are
+  # declared exactly once.
   scanner:
-    image: sonarsource/sonar-scanner-cli:12.1.0.3233_8.0.1
+    image: sonarsource/sonar-scanner-cli:12.1.0.3233_8.0.1@sha256:23ca0f137965d9dff2198074043fd48d386280bc5d0ccac8c8349cea4cf096a9
     profiles: ["scanner"]
     entrypoint: ["true"]
 

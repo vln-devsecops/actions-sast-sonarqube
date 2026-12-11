@@ -125,6 +125,12 @@ Push to `dev` (or merge a PR into it) and confirm in the Actions run:
 
 ## 5. `sonar-pr.yml`'s three baseline-resolution tiers
 
+Tiers a and b require the target branch to be protected in GitHub and the
+artifact to come from a verified successful baseline push run. If `dev` is
+unprotected, expect the live fallback even when a matching artifact exists.
+Use a protected target with the same baseline workflow configured to verify
+tiers a and b.
+
 ### Tier a - merge-base artifact exists (the common case)
 
 Open a PR against `dev` from a branch forked off `dev`'s current HEAD (which
