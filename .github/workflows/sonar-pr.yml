@@ -552,13 +552,14 @@ jobs:
           BASE_REF: ${{ steps.pr-context.outputs.base-ref }}
           TARGET_SHA: ${{ steps.refs.outputs.merge-base }}
           REQUIRE_PROTECTED: ${{ inputs.require-protected-baseline-branch }}
+          PROJECT_KEY: ${{ inputs.project-key }}
         run: |
           protection_args=()
           if [[ "$REQUIRE_PROTECTED" == "true" ]]; then
             protection_args+=(--require-protected)
           fi
           found="$(python3 .sast-sonarqube/scripts/find_baseline_artifact.py \
-            --repo "$REPO" --branch "$BASE_REF" --sha "$TARGET_SHA" "${protection_args[@]}" \
+            --repo "$REPO" --branch "$BASE_REF" --sha "$TARGET_SHA" --project-key "$PROJECT_KEY" "${protection_args[@]}" \
             --dest "${RUNNER_TEMP}/sonar-pr/baseline-artifact")"
           echo "found=${found}" >> "$GITHUB_OUTPUT"
 
@@ -571,13 +572,14 @@ jobs:
           BASE_REF: ${{ steps.pr-context.outputs.base-ref }}
           TARGET_SHA: ${{ steps.refs.outputs.target-head-sha }}
           REQUIRE_PROTECTED: ${{ inputs.require-protected-baseline-branch }}
+          PROJECT_KEY: ${{ inputs.project-key }}
         run: |
           protection_args=()
           if [[ "$REQUIRE_PROTECTED" == "true" ]]; then
             protection_args+=(--require-protected)
           fi
           found="$(python3 .sast-sonarqube/scripts/find_baseline_artifact.py \
-            --repo "$REPO" --branch "$BASE_REF" --sha "$TARGET_SHA" "${protection_args[@]}" \
+            --repo "$REPO" --branch "$BASE_REF" --sha "$TARGET_SHA" --project-key "$PROJECT_KEY" "${protection_args[@]}" \
             --dest "${RUNNER_TEMP}/sonar-pr/baseline-artifact")"
           echo "found=${found}" >> "$GITHUB_OUTPUT"
 
@@ -955,6 +957,7 @@ jobs:
           BASELINE_FINDINGS: ${{ steps.baseline-findings.outputs.path }}
           REMOVED_FINDINGS: ${{ steps.diff.outputs.removed-findings }}
           BASELINE_TIER: ${{ steps.baseline-final.outputs.tier }}
+          CHECK_NAME: ${{ inputs.check-name }}
         run: |
           python3 .sast-sonarqube/scripts/post_pr_comment.py \
             --repo "$REPO" \
@@ -962,7 +965,8 @@ jobs:
             --result "${RUNNER_TEMP}/sonar-pr/policy-result.json" \
             --baseline-findings "$BASELINE_FINDINGS" \
             --removed-findings "$REMOVED_FINDINGS" \
-            --baseline-tier "$BASELINE_TIER"
+            --baseline-tier "$BASELINE_TIER" \
+            --check-name "$CHECK_NAME"
 
       - name: Tear down ephemeral SonarQube stack
         if: always()

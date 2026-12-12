@@ -23,7 +23,15 @@ from gh_client import request as gh_api
 MARKER = "<!-- sonarqube-community-action:pr-summary -->"
 
 
-def find_existing_comment(owner, repo, pr_number, token):  # pragma: no cover - network I/O, validated live
+def marker_for(check_name):
+    """Per-check marker so several scans on one PR each keep their own
+    comment. No check name gives the original, unscoped marker."""
+    if not check_name:
+        return MARKER
+    return f"<!-- sonarqube-community-action:pr-summary:{check_name} -->"
+
+
+def find_existing_comment(owner, repo, pr_number, token, marker=MARKER):  # pragma: no cover - network I/O, validated live
     page = 1
     while True:
         url = (
@@ -32,14 +40,14 @@ def find_existing_comment(owner, repo, pr_number, token):  # pragma: no cover - 
         )
         comments = gh_api("GET", url, token)
         for comment in comments:
-            if MARKER in comment.get("body", ""):
+            if marker in comment.get("body", ""):
                 return comment["id"]
         if len(comments) < 100:
             return None
         page += 1
 
 
-def render_body(result, baseline_tier, baseline_counts, removed_counts):
+def render_body(result, baseline_tier, baseline_counts, removed_counts, marker=MARKER):
     added_counts = result["by_severity"]
     order = ["BLOCKER", "CRITICAL", "MAJOR", "MINOR", "INFO"]
 
@@ -80,7 +88,7 @@ def render_body(result, baseline_tier, baseline_counts, removed_counts):
     lines += ["", f"Baseline: **{baseline_tier}**  •  Blocking policy: **{'enabled' if result['blocking_enabled'] else 'disabled'}** (threshold `{result['threshold']}`)"]
     if result.get("check_run_url"):
         lines += ["", f"[View annotated findings]({result['check_run_url']})"]
-    lines += ["", MARKER]
+    lines += ["", marker]
     return "\n".join(lines)
 
 
@@ -92,6 +100,7 @@ def main():  # pragma: no cover - CLI glue over the above, validated live
     parser.add_argument("--baseline-findings", required=True, help="Path to the baseline findings JSON diff_findings.py compared against")
     parser.add_argument("--removed-findings", required=True, help="Path to diff_findings.py's --removed-out JSON (findings resolved by this PR)")
     parser.add_argument("--baseline-tier", required=True, help="Human-readable description of which baseline tier was used")
+    parser.add_argument("--check-name", default=None, help="Scopes the comment marker, so each check keeps its own PR comment")
     args = parser.parse_args()
 
     token = os.environ.get("GITHUB_TOKEN")
@@ -106,12 +115,14 @@ def main():  # pragma: no cover - CLI glue over the above, validated live
     with open(args.removed_findings) as f:
         removed_findings = json.load(f)
 
+    marker = marker_for(args.check_name)
     body = render_body(
         result, args.baseline_tier,
         counts_by_severity(baseline_findings), counts_by_severity(removed_findings),
+        marker=marker,
     )
 
-    existing_id = find_existing_comment(owner, repo, args.pr_number, token)
+    existing_id = find_existing_comment(owner, repo, args.pr_number, token, marker)
     if existing_id:
         url = f"https://api.github.com/repos/{owner}/{repo}/issues/comments/{existing_id}"
         gh_api("PATCH", url, token, {"body": body})

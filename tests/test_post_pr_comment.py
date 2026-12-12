@@ -1,4 +1,4 @@
-from post_pr_comment import MARKER, render_body
+from post_pr_comment import MARKER, marker_for, render_body
 
 
 def result(blocked=False, total_new_findings=0, threshold="MAJOR", blocking_enabled=True, check_run_url=None, unanalyzed_languages=None):
@@ -134,3 +134,18 @@ def test_render_body_banner_appears_before_the_blocked_line():
         "fallback", severity_counts(), severity_counts(),
     )
     assert body.index("Not analyzed") < body.index("**Blocked**")
+
+
+def test_marker_is_per_check_name():
+    assert marker_for("check-a") != marker_for("check-b")
+    assert marker_for("check-a") == marker_for("check-a")
+
+
+def test_marker_for_no_check_name_is_the_legacy_marker():
+    assert marker_for(None) == MARKER
+
+
+def test_render_body_uses_the_given_marker():
+    body = render_body(result(), "fallback", severity_counts(), severity_counts(), marker=marker_for("x"))
+    assert marker_for("x") in body
+    assert MARKER not in body
