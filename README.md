@@ -91,9 +91,8 @@ merely permissive baseline. The PR head's own scan is unaffected either
 way: a real head build failure still fails the job exactly as today.
 
 `actions/download-artifact` alone can only see artifacts from the *same*
-run. `scripts/find_baseline_artifact.py` uses the GitHub REST API to confirm
-that the PR target branch is currently protected and list repo artifacts
-named `sonar-baseline-<sha>`. It only accepts non-expired artifacts from
+run. `scripts/find_baseline_artifact.py` uses the GitHub REST API to list
+repo artifacts named `sonar-baseline-<sha>`. It only accepts non-expired artifacts from
 completed, successful push runs in the same repo on that exact branch and
 commit. Since GitHub attributes reusable workflow runs to their caller,
 the lookup checks the qualified reusable workflow reference to
@@ -101,6 +100,13 @@ the lookup checks the qualified reusable workflow reference to
 and verifies that the called baseline job successfully ran its upload
 step. A matching name alone is not enough; if the metadata does not confirm
 those checks, the lookup tries the next candidate or tier.
+
+By default, artifacts from an unprotected target branch are reused, so
+anyone who can push to that branch can also produce its baseline. That suits
+a branch only you push to. Set `require-protected-baseline-branch: true` on
+`sonar-pr.yml` to also require the target branch to be protected in GitHub:
+the lookup then skips both artifact tiers for an unprotected target and
+always uses the live fallback scan.
 
 ### New-finding matching
 
@@ -589,9 +595,10 @@ tracks the newest `1.x.y` release (picks up minor and patch updates); `@v1.2`
 tracks the newest `1.2.z` patch only; an exact `@v1.2.3` never moves. Prefer
 `@v1` unless you need tighter pinning.
 
-Protect each target branch where you want PR scans to reuse baseline
-artifacts. Listing a branch in `baseline-branches` configures publication;
-it does not itself protect the branch or make its artifacts eligible for reuse.
+If you set `require-protected-baseline-branch: true`, protect each target
+branch where you want PR scans to reuse baseline artifacts. Listing a branch
+in `baseline-branches` configures publication; it does not itself protect
+the branch or make its artifacts eligible for reuse under that setting.
 
 For a `.NET` repo (`scanner-mode: dotnet`), including the fork-PR
 `workflow_dispatch` escape hatch and an optional private NuGet feed

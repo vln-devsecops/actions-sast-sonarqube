@@ -84,12 +84,20 @@ def list_items(url, token, key, **params):
             break
 
 
-def find_artifact(repo, branch, sha, token):
+def find_artifact(repo, branch, sha, token, require_protected=False):
+    """Find a verified baseline artifact for `sha` on `branch`.
+
+    With `require_protected`, artifacts are only considered when the target
+    branch is confirmed protected, so only pushes that passed its protection
+    rules can produce a reusable baseline. Without it (the default), the
+    run-provenance checks below still apply, but anyone who can push to the
+    branch can also produce its baseline."""
     api_repo = f"https://api.github.com/repos/{repo}"
-    branch_info = gh_api_get(f"{api_repo}/branches/{urllib.parse.quote(branch, safe='')}", token)
-    if branch_info.get("name") != branch or branch_info.get("protected") is not True:
-        print(f"Skipping baseline artifacts: target branch '{branch}' is not verified as protected.", file=sys.stderr)
-        return None
+    if require_protected:
+        branch_info = gh_api_get(f"{api_repo}/branches/{urllib.parse.quote(branch, safe='')}", token)
+        if branch_info.get("name") != branch or branch_info.get("protected") is not True:
+            print(f"Skipping baseline artifacts: target branch '{branch}' is not verified as protected.", file=sys.stderr)
+            return None
 
     name = f"sonar-baseline-{sha}"
     artifacts = list_items(f"{api_repo}/actions/artifacts", token, "artifacts", name=name)
@@ -132,13 +140,17 @@ def main():  # pragma: no cover - CLI glue over the above, validated live
     parser.add_argument("--branch", required=True, help="PR target branch name")
     parser.add_argument("--sha", required=True, help="exact target commit SHA for this lookup tier")
     parser.add_argument("--dest", required=True, help="directory to extract the artifact into")
+    parser.add_argument(
+        "--require-protected", action="store_true",
+        help="only reuse artifacts when the target branch is confirmed protected",
+    )
     args = parser.parse_args()
 
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
         raise SystemExit("GITHUB_TOKEN environment variable is required")
 
-    artifact = find_artifact(args.repo, args.branch, args.sha, token)
+    artifact = find_artifact(args.repo, args.branch, args.sha, token, args.require_protected)
     name = f"sonar-baseline-{args.sha}"
 
     if artifact is None:

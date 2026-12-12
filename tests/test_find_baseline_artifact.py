@@ -75,8 +75,51 @@ def test_does_not_consider_artifacts_without_confirmed_target_protection(monkeyp
     get = Mock(return_value=branch_info)
     monkeypatch.setattr(lookup, "gh_api_get", get)
 
-    assert lookup.find_artifact(REPO, BRANCH, SHA, "token") is None
+    assert lookup.find_artifact(REPO, BRANCH, SHA, "token", require_protected=True) is None
     get.assert_called_once_with(f"{API}/branches/release%2Fstable", "token")
+
+
+def verified_responses(candidate, **extra):
+    return {
+        f"{API}/actions/artifacts?name={NAME}&per_page=100&page=1": {"artifacts": [candidate]},
+        f"{API}/actions/runs/1": baseline_run(),
+        f"{API}/actions/runs/1/jobs?per_page=100&page=1": {"jobs": [baseline_job()]},
+        **extra,
+    }
+
+
+def test_reuses_artifacts_from_unprotected_branch_by_default(monkeypatch):
+    candidate = artifact(1)
+    responses = verified_responses(candidate)
+    requested = []
+
+    def get(url, token):
+        requested.append(url)
+        return responses[url]
+
+    monkeypatch.setattr(lookup, "gh_api_get", get)
+
+    assert lookup.find_artifact(REPO, BRANCH, SHA, "token") == candidate
+    assert not any("/branches/" in url for url in requested)
+
+
+def test_default_still_applies_run_provenance_checks(monkeypatch):
+    responses = verified_responses(artifact(1), **{
+        f"{API}/actions/runs/1": baseline_run(event="pull_request"),
+    })
+    monkeypatch.setattr(lookup, "gh_api_get", lambda url, token: responses[url])
+
+    assert lookup.find_artifact(REPO, BRANCH, SHA, "token") is None
+
+
+def test_required_protection_accepts_confirmed_protected_branch(monkeypatch):
+    candidate = artifact(1)
+    responses = verified_responses(candidate, **{
+        f"{API}/branches/release%2Fstable": {"name": BRANCH, "protected": True},
+    })
+    monkeypatch.setattr(lookup, "gh_api_get", lambda url, token: responses[url])
+
+    assert lookup.find_artifact(REPO, BRANCH, SHA, "token", require_protected=True) == candidate
 
 
 @pytest.mark.parametrize(("job", "expected"), [
