@@ -716,3 +716,21 @@ def test_ci_e2e_scan_steps_pass_the_allocated_port_as_sonar_host_url():
             url = (step.get("with") or {}).get("sonar-host-url", "")
             assert "SONAR_HOST_PORT" in url, f"ci.yml:{job_name}: {step.get('name')!r} must pass sonar-host-url"
     assert checked > 0
+
+
+def test_baseline_branch_protection_requirement_is_opt_in():
+    """`require-protected-baseline-branch` defaults to off, and both artifact
+    lookup tiers forward it to find_baseline_artifact.py only when it is on."""
+    data = yaml.safe_load((WORKFLOWS_DIR / "sonar-pr.yml").read_text())
+    trigger = data.get("on", data.get(True))
+    spec = trigger["workflow_call"]["inputs"]["require-protected-baseline-branch"]
+    assert spec["type"] == "boolean"
+    assert spec["default"] is False
+
+    lookups = [s for s in _pr_steps() if s.get("id") in ("tier-a", "tier-b")]
+    assert len(lookups) == 2
+    for step in lookups:
+        assert step["env"]["REQUIRE_PROTECTED"] == "${{ inputs.require-protected-baseline-branch }}"
+        assert 'if [[ "$REQUIRE_PROTECTED" == "true" ]]; then' in step["run"]
+        assert "protection_args+=(--require-protected)" in step["run"]
+        assert '"${protection_args[@]}"' in step["run"]

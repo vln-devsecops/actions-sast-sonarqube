@@ -1,15 +1,8 @@
 #!/usr/bin/env python3
-"""Look up a workflow artifact by exact name across ALL workflow runs in a
-repo (not just the current run), and download + extract it if found.
-
-`actions/download-artifact` alone can only see artifacts produced earlier in
-the *same* run, or (with `run-id:`) a run you already know the ID of. Finding
-"whichever baseline artifact happens to be named sonar-baseline-<sha>" needs
-a name-filtered listing across the whole repo, which only the REST API
-provides: GET /repos/{owner}/{repo}/actions/artifacts?name=...
+"""Find and extract a baseline artifact for an exact commit on the PR target.
 
 Prints "true" or "false" to stdout (nothing else) so a workflow step can do:
-  found=$(find_baseline_artifact.py --repo ... --name ... --dest ...)
+  found=$(find_baseline_artifact.py --repo ... --branch ... --sha ... --dest ...)
 """
 import argparse
 import io
@@ -25,46 +18,98 @@ def gh_api_get(url, token):  # pragma: no cover - network I/O, validated live
     return gh_request("GET", url, token)
 
 
-ARTIFACTS_PER_PAGE = 100
-# Guard against an unbounded loop if the API ever returns a full page
-# forever; 20 pages x 100 is far beyond any plausible number of artifacts
-# sharing one content-addressed name.
-MAX_ARTIFACT_PAGES = 20
+ITEMS_PER_PAGE = 100
+BASELINE_WORKFLOW = "vln-devsecops/actions-sast-sonarqube/.github/workflows/sonar-baseline.yml"
+MAX_PAGES = 20
 
 
-def select_artifact(artifacts, name):
-    """Pick the artifact to use from a listing API response's `artifacts`
-    array: exact name match, not expired, newest first."""
-    candidates = [
-        a for a in artifacts
-        if a.get("name") == name and not a.get("expired", False)
-    ]
-    if not candidates:
-        return None
-    # Exact-name matches for a content-addressed artifact name should never
-    # collide across runs, but if they somehow do, prefer the newest.
-    # created_at is ISO 8601 UTC, so a lexicographic sort is chronological.
-    candidates.sort(key=lambda a: a.get("created_at", ""), reverse=True)
-    return candidates[0]
+def is_baseline_run(run, run_id, repo, branch, sha):
+    if not (
+        run.get("id") == run_id
+        and run.get("event") == "push"
+        and run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+        and run.get("head_branch") == branch
+        and run.get("head_sha") == sha
+        and ((run.get("head_repository") or {}).get("full_name") or "").lower() == repo.lower()
+    ):
+        return False
+
+    # GitHub attributes reusable workflow runs to their caller (e.g. ci.yml
+    # in this repo). The caller's workflow ID is not the producer identity.
+    for workflow in run.get("referenced_workflows") or []:
+        path, _, ref = (workflow.get("path") or "").partition("@")
+        if path == BASELINE_WORKFLOW and ref:
+            return True
+    return False
 
 
-def find_artifact(owner, repo, name, token):  # pragma: no cover - network I/O, validated live
-    """Search every page of the name-filtered listing, not just the first.
-    A valid-but-unseen baseline is indistinguishable from no baseline at the
-    call site, so an incomplete search silently changes which baseline the
-    PR diff is computed against."""
-    artifacts = []
-    for page in range(1, MAX_ARTIFACT_PAGES + 1):
-        url = (
-            f"https://api.github.com/repos/{owner}/{repo}/actions/artifacts"
-            f"?name={urllib.parse.quote(name)}"
-            f"&per_page={ARTIFACTS_PER_PAGE}&page={page}"
+def uploaded_baseline(job):
+    # A reusable workflow may be referenced even if its job was skipped.
+    # Check that the baseline job reached its artifact upload step.
+    return (
+        (job.get("name") or "").endswith(" / baseline-scan")
+        and job.get("status") == "completed"
+        and job.get("conclusion") == "success"
+        and any(
+            step.get("name") == "Upload baseline findings artifact"
+            and step.get("status") == "completed"
+            and step.get("conclusion") == "success"
+            for step in job.get("steps") or []
         )
-        page_artifacts = gh_api_get(url, token).get("artifacts", [])
-        artifacts.extend(page_artifacts)
-        if len(page_artifacts) < ARTIFACTS_PER_PAGE:
+    )
+
+
+def select_artifact(artifacts, name, verify_run):
+    """Prefer the newest artifact among those with verified producer runs."""
+    candidates = [a for a in artifacts if a.get("name") == name and a.get("expired") is False]
+    candidates.sort(key=lambda a: a.get("created_at", ""), reverse=True)
+    rejected_runs = set()
+    for artifact in candidates:
+        run_id = (artifact.get("workflow_run") or {}).get("id")
+        if type(run_id) is not int or run_id <= 0 or run_id in rejected_runs:
+            continue
+        if verify_run(run_id):
+            return artifact
+        rejected_runs.add(run_id)
+    return None
+
+
+def list_items(url, token, key, **params):
+    for page in range(1, MAX_PAGES + 1):
+        query = urllib.parse.urlencode(dict(params, per_page=ITEMS_PER_PAGE, page=page))
+        items = gh_api_get(f"{url}?{query}", token).get(key) or []
+        yield from items
+        if len(items) < ITEMS_PER_PAGE:
             break
-    return select_artifact(artifacts, name)
+
+
+def find_artifact(repo, branch, sha, token, require_protected=False):
+    """Find a verified baseline artifact for `sha` on `branch`.
+
+    With `require_protected`, artifacts are only considered when the target
+    branch is confirmed protected, so only pushes that passed its protection
+    rules can produce a reusable baseline. Without it (the default), the
+    run-provenance checks below still apply, but anyone who can push to the
+    branch can also produce its baseline."""
+    api_repo = f"https://api.github.com/repos/{repo}"
+    if require_protected:
+        branch_info = gh_api_get(f"{api_repo}/branches/{urllib.parse.quote(branch, safe='')}", token)
+        if branch_info.get("name") != branch or branch_info.get("protected") is not True:
+            print(f"Skipping baseline artifacts: target branch '{branch}' is not verified as protected.", file=sys.stderr)
+            return None
+
+    name = f"sonar-baseline-{sha}"
+    artifacts = list_items(f"{api_repo}/actions/artifacts", token, "artifacts", name=name)
+
+    def verify_run(run_id):
+        url = f"{api_repo}/actions/runs/{run_id}"
+        run = gh_api_get(url, token)
+        return is_baseline_run(run, run_id, repo, branch, sha) and any(
+            uploaded_baseline(job) for job in list_items(f"{url}/jobs", token, "jobs")
+        )
+
+    return select_artifact(artifacts, name, verify_run)
 
 
 def download_and_extract(artifact, token, dest_dir):  # pragma: no cover - network I/O, validated live
@@ -92,25 +137,30 @@ def download_and_extract(artifact, token, dest_dir):  # pragma: no cover - netwo
 def main():  # pragma: no cover - CLI glue over the above, validated live
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, help="owner/repo")
-    parser.add_argument("--name", required=True, help="exact artifact name to look up")
+    parser.add_argument("--branch", required=True, help="PR target branch name")
+    parser.add_argument("--sha", required=True, help="exact target commit SHA for this lookup tier")
     parser.add_argument("--dest", required=True, help="directory to extract the artifact into")
+    parser.add_argument(
+        "--require-protected", action="store_true",
+        help="only reuse artifacts when the target branch is confirmed protected",
+    )
     args = parser.parse_args()
 
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
         raise SystemExit("GITHUB_TOKEN environment variable is required")
 
-    owner, repo = args.repo.split("/", 1)
-    artifact = find_artifact(owner, repo, args.name, token)
+    artifact = find_artifact(args.repo, args.branch, args.sha, token, args.require_protected)
+    name = f"sonar-baseline-{args.sha}"
 
     if artifact is None:
-        print(f"No non-expired artifact named '{args.name}' found in {args.repo}.", file=sys.stderr)
+        print(f"No verified artifact named '{name}' found in {args.repo}.", file=sys.stderr)
         print("false")
         return
 
     download_and_extract(artifact, token, args.dest)
     print(
-        f"Downloaded artifact '{args.name}' (id={artifact['id']}, created_at={artifact['created_at']}) "
+        f"Downloaded artifact '{name}' (id={artifact['id']}, created_at={artifact['created_at']}) "
         f"to {args.dest}",
         file=sys.stderr,
     )

@@ -64,6 +64,19 @@ on:
           scanner read blame data instead.
         type: boolean
         default: false
+      require-protected-baseline-branch:
+        description: >-
+          Whether a saved baseline artifact (tiers a and b, see "Baseline
+          resolution for PRs" in the README) may only be reused when the PR's
+          target branch is protected in GitHub. Defaults to false: artifacts
+          from unprotected branches are reused as long as the producing run
+          passes the other provenance checks (successful push run of the
+          baseline workflow in this repo, on that exact branch and commit,
+          with its upload step completed). Set true so that only pushes that
+          passed the branch's protection rules can produce a reused baseline;
+          an unprotected target then always gets the live fallback scan.
+        type: boolean
+        default: false
       skip-paths:
         description: >-
           Newline-separated shell glob patterns (matched against each changed
@@ -536,10 +549,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          ARTIFACT_NAME: sonar-baseline-${{ steps.refs.outputs.merge-base }}
+          BASE_REF: ${{ steps.pr-context.outputs.base-ref }}
+          TARGET_SHA: ${{ steps.refs.outputs.merge-base }}
+          REQUIRE_PROTECTED: ${{ inputs.require-protected-baseline-branch }}
         run: |
+          protection_args=()
+          if [[ "$REQUIRE_PROTECTED" == "true" ]]; then
+            protection_args+=(--require-protected)
+          fi
           found="$(python3 .sast-sonarqube/scripts/find_baseline_artifact.py \
-            --repo "$REPO" --name "$ARTIFACT_NAME" --dest "${RUNNER_TEMP}/sonar-pr/baseline-artifact")"
+            --repo "$REPO" --branch "$BASE_REF" --sha "$TARGET_SHA" "${protection_args[@]}" \
+            --dest "${RUNNER_TEMP}/sonar-pr/baseline-artifact")"
           echo "found=${found}" >> "$GITHUB_OUTPUT"
 
       - name: "Look up baseline artifact (tier b: target branch current HEAD)"
@@ -548,10 +568,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          ARTIFACT_NAME: sonar-baseline-${{ steps.refs.outputs.target-head-sha }}
+          BASE_REF: ${{ steps.pr-context.outputs.base-ref }}
+          TARGET_SHA: ${{ steps.refs.outputs.target-head-sha }}
+          REQUIRE_PROTECTED: ${{ inputs.require-protected-baseline-branch }}
         run: |
+          protection_args=()
+          if [[ "$REQUIRE_PROTECTED" == "true" ]]; then
+            protection_args+=(--require-protected)
+          fi
           found="$(python3 .sast-sonarqube/scripts/find_baseline_artifact.py \
-            --repo "$REPO" --name "$ARTIFACT_NAME" --dest "${RUNNER_TEMP}/sonar-pr/baseline-artifact")"
+            --repo "$REPO" --branch "$BASE_REF" --sha "$TARGET_SHA" "${protection_args[@]}" \
+            --dest "${RUNNER_TEMP}/sonar-pr/baseline-artifact")"
           echo "found=${found}" >> "$GITHUB_OUTPUT"
 
       - name: Record baseline resolution
