@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/vln-devsecops/actions-sast-sonarqube/compare/v1.4.0...v1.5.0) (2026-12-12)
+
+
+### Features
+
+* optionally verify SonarQube baseline provenance and pin images ([#75](https://github.com/vln-devsecops/actions-sast-sonarqube/issues/75)) ([edbcb98](https://github.com/vln-devsecops/actions-sast-sonarqube/commit/edbcb9823cfcc6a2757a6da0a1c16c92af7fc06c))
+
 ## [1.4.0](https://github.com/vln-devsecops/actions-sast-sonarqube/compare/v1.3.2...v1.4.0) (2026-11-19)
 
 
