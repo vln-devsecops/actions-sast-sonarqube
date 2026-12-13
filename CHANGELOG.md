@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.5.0](https://github.com/vln-devsecops/actions-sast-sonarqube/compare/v1.4.0...v1.5.0) (2026-12-13)
+
+
+### Features
+
+* optionally verify SonarQube baseline provenance and pin images ([#75](https://github.com/vln-devsecops/actions-sast-sonarqube/issues/75)) ([edbcb98](https://github.com/vln-devsecops/actions-sast-sonarqube/commit/edbcb9823cfcc6a2757a6da0a1c16c92af7fc06c))
+* **workflows:** make the SonarQube readiness timeout configurable ([#79](https://github.com/vln-devsecops/actions-sast-sonarqube/issues/79)) ([48ad48f](https://github.com/vln-devsecops/actions-sast-sonarqube/commit/48ad48fba96f34df585d1a3f300f95aa67dbee85))
+
+
+### Bug Fixes
+
+* **baseline:** scope baseline artifacts and PR comments per project ([#78](https://github.com/vln-devsecops/actions-sast-sonarqube/issues/78)) ([fd03c4c](https://github.com/vln-devsecops/actions-sast-sonarqube/commit/fd03c4c9435c8b470bd2a1d78268ad537f8dcb82))
+
 ## [1.4.0](https://github.com/vln-devsecops/actions-sast-sonarqube/compare/v1.3.2...v1.4.0) (2026-11-19)
 
 
