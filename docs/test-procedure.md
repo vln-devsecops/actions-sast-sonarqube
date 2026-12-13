@@ -18,31 +18,40 @@ change that touches the scan/diff/policy pipeline itself.
 
 ## 1. Unit tests (local, fast, no Docker)
 
-On a fresh VM or runner, set everything up first. **Source** the script, so a
-`noexec` temp directory is fixed in your shell too:
+On a fresh VM or runner, set everything up first. As a person, **source** the
+bootstrap script from the repo root, so your shell is left ready to use:
 
 ```sh
-source scripts/bootstrap_dev_env.sh      # check/apt prerequisites, create .venv, install requirements-dev.txt, fix TMPDIR
-scripts/bootstrap_dev_env.sh --system    # run it instead: also apt-get any missing system packages
-scripts/bootstrap_dev_env.sh --check     # just report what is installed, change nothing
-scripts/bootstrap_dev_env.sh --run-tests # bootstrap, then run the unit tests and shellcheck
+source ./bootstrap    # check tools, load .env, create + activate .venv, install requirements-dev.txt, fix TMPDIR
+```
+
+Automation and LLM agents run it as a script instead - a script can't change
+its parent shell, so it does the same setup and you use the venv by path:
+
+```sh
+./bootstrap --run-tests   # bootstrap, then run the unit tests and shellcheck
+./bootstrap --check       # just report what is installed; changes nothing
+./bootstrap --system      # also apt-get any missing system packages without asking
 ```
 
 It needs `python3` (3.10+, with `venv`), `git`, `curl` and `jq`; `docker` is
-optional and only the end-to-end run below uses it. `tests/test_run_scan.py`
-needs to execute fake binaries written to pytest's temp directory, so on a
-host whose `/tmp` is `noexec` (see below) the script points `TMPDIR` at an
-exec-able directory under `~/.cache`: sourced, it exports that in your shell;
-run, it can only print it (and `--run-tests` sets it for the tests it runs).
-It does not remount `/tmp` - a `noexec` `/tmp` is usually deliberate hardening
-and only the temp directory needs to change. Sourced, it also never exits
-your shell, changes its options, or leaves its helper functions behind. Or,
-with those tools already present, by hand:
+optional and only the end-to-end run below uses it. It shows what's missing
+and, at a terminal, offers to install it. `.env` is loaded from the repo root
+and created from `dot-env` if missing (every setting in it is optional).
+
+`tests/test_run_scan.py` needs to execute fake binaries written to pytest's
+temp directory, so on a host whose `/tmp` is `noexec` (see below) the script
+points `TMPDIR` at an exec-able directory under `~/.cache`: sourced, it exports
+that in your shell; run, it can only print it (and `--run-tests` uses it for
+the tests it runs). It does not remount `/tmp` - a `noexec` `/tmp` is usually
+deliberate hardening and only the temp directory needs to change. Sourced, it
+also never exits your shell, changes its options, or leaves helper functions
+behind. Or, with those tools already present, by hand:
 
 ```sh
 pip install -r requirements-dev.txt   # pytest, pytest-cov, shellcheck
 pytest tests/ -v --cov=scripts --cov-report=term-missing
-shellcheck scripts/*.sh
+shellcheck bootstrap scripts/*.sh
 ```
 
 `tests/test_run_scan.py` runs the real `run_scan.sh` with fake `docker`,

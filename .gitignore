@@ -8,3 +8,4 @@ coverage.xml
 fixtures-dotnet/**/bin/
 fixtures-dotnet/**/obj/
 .venv/
+.env
