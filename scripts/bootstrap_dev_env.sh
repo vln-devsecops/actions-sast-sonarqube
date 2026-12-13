@@ -7,9 +7,10 @@
 # Not to be confused with bootstrap_sonarqube.sh, which creates an admin
 # token on a running SonarQube.
 #
-# Usage: bootstrap_dev_env.sh [options]
+# Usage: bootstrap_dev_env.sh [options]        (run it)
+#        source scripts/bootstrap_dev_env.sh [options]   (source it)
 #   --check          Report what is installed and what is missing; change
-#                    nothing. Exits 1 if a required tool is missing.
+#                    nothing. Returns 1 if a required tool is missing.
 #   --system         Install missing system packages with apt-get (Debian/
 #                    Ubuntu; uses sudo unless already root). Without it, a
 #                    missing package is reported with the command to run.
@@ -19,135 +20,101 @@
 #   --run-tests      After bootstrapping, run the unit tests and shellcheck.
 #   -h, --help       Show this help.
 #
-# The unit tests fake `docker`, `curl` and `dotnet` with scripts written into
-# pytest's temp directory. If that directory is on a `noexec` mount (a
-# hardened /tmp), the fixtures fail on purpose rather than silently run the
-# real docker. This script detects that and says which TMPDIR to use instead;
-# --run-tests sets it for you. $BOOTSTRAP_MOUNTS_FILE (default /proc/mounts)
-# is where the mount options are read from.
-set -euo pipefail
+# Sourcing vs running. The unit tests fake `docker`, `curl` and `dotnet` with
+# scripts written into pytest's temp directory. If that directory is on a
+# `noexec` mount (a hardened /tmp), the fixtures fail on purpose rather than
+# silently run the real docker. A script that is merely run can't change its
+# parent shell's environment, so it can only print the TMPDIR to use (and
+# --run-tests sets it for the tests it runs). Sourced, it exports TMPDIR in
+# your shell, pointing at an exec-able directory under ~/.cache, so a plain
+# `pytest tests/` works afterwards. It does not remount /tmp: a noexec /tmp
+# is usually deliberate hardening, and this needs only a different TMPDIR.
+# Sourced, it also never exits your shell, changes your shell options, or
+# leaves its helper functions behind. $BOOTSTRAP_MOUNTS_FILE (default
+# /proc/mounts) is where mount options are read from.
+# --- end of usage ---
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VENV_DIR="${REPO_ROOT}/.venv"
-CHECK_ONLY=0
-INSTALL_SYSTEM=0
-SKIP_PIP=0
-RUN_TESTS=0
-MIN_PYTHON="3.10"
-
-usage() {
-  sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
+bde_usage() {
+  sed -n '2,/^# --- end of usage ---$/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
 }
 
-while (( $# > 0 )); do
-  case "$1" in
-    --check) CHECK_ONLY=1 ;;
-    --system) INSTALL_SYSTEM=1 ;;
-    --venv-dir)
-      if (( $# < 2 )); then
-        echo "--venv-dir needs a directory" >&2
-        exit 2
-      fi
-      VENV_DIR="$2"
-      shift
-      ;;
-    --no-install) SKIP_PIP=1 ;;
-    --run-tests) RUN_TESTS=1 ;;
-    -h | --help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "unknown option: $1 (see --help)" >&2
-      exit 2
-      ;;
-  esac
-  shift
-done
+bde_report() { printf '  %-8s %s\n' "$1" "$2"; }
 
-# --- system prerequisites ---------------------------------------------------
+# Helpers below read and update variables that bde_main declares `local`:
+# bash's dynamic scoping makes them visible to everything bde_main calls.
 
-MISSING_REQUIRED=()
-APT_PACKAGES=()
-
-report() { printf '  %-8s %s\n' "$1" "$2"; }
-
-require_tool() {
+bde_require_tool() {
   local tool="$1" apt_package="$2"
   if command -v "$tool" > /dev/null 2>&1; then
-    report ok "$tool"
+    bde_report ok "$tool"
   else
-    report MISSING "$tool"
-    MISSING_REQUIRED+=("$tool")
-    APT_PACKAGES+=("$apt_package")
+    bde_report MISSING "$tool"
+    missing_required+=("$tool")
+    apt_packages+=("$apt_package")
   fi
 }
 
-check_python() {
+bde_check_python() {
   if ! command -v python3 > /dev/null 2>&1; then
-    report MISSING "python3"
-    MISSING_REQUIRED+=("python3")
-    APT_PACKAGES+=("python3" "python3-venv")
-    return
+    bde_report MISSING "python3"
+    missing_required+=("python3")
+    apt_packages+=("python3" "python3-venv")
+    return 0
   fi
   if ! python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"; then
-    report MISSING "python3 >= ${MIN_PYTHON} (found $(python3 -V 2>&1))"
-    MISSING_REQUIRED+=("python3 >= ${MIN_PYTHON}")
-    return
+    bde_report MISSING "python3 >= 3.10 (found $(python3 -V 2>&1))"
+    missing_required+=("python3 >= 3.10")
+    return 0
   fi
   # Debian/Ubuntu ship venv/ensurepip in a separate package.
   if ! python3 -c "import venv, ensurepip" > /dev/null 2>&1; then
-    report MISSING "python3 venv module (python3-venv)"
-    MISSING_REQUIRED+=("python3-venv")
-    APT_PACKAGES+=("python3-venv")
-    return
+    bde_report MISSING "python3 venv module (python3-venv)"
+    missing_required+=("python3-venv")
+    apt_packages+=("python3-venv")
+    return 0
   fi
-  report ok "python3 ($(python3 -V 2>&1))"
+  bde_report ok "python3 ($(python3 -V 2>&1))"
 }
 
-check_system() {
-  MISSING_REQUIRED=()
-  APT_PACKAGES=()
+bde_check_system() {
+  missing_required=()
+  apt_packages=()
   echo "System prerequisites:"
-  check_python
-  require_tool git git
-  require_tool curl curl
-  require_tool jq jq
+  bde_check_python
+  bde_require_tool git git
+  bde_require_tool curl curl
+  bde_require_tool jq jq
   if command -v docker > /dev/null 2>&1; then
-    report ok "docker"
+    bde_report ok "docker"
   else
-    report warning "docker (optional: only the end-to-end run in docs/test-procedure.md needs it)"
+    bde_report warning "docker (optional: only the end-to-end run in docs/test-procedure.md needs it)"
   fi
 }
 
-install_system_packages() {
+bde_install_system_packages() {
   if ! command -v apt-get > /dev/null 2>&1; then
-    echo "apt-get not found: install ${MISSING_REQUIRED[*]} with your package manager." >&2
+    echo "apt-get not found: install ${missing_required[*]} with your package manager." >&2
     return 1
   fi
   local sudo_cmd=()
   if [[ "$(id -u)" -ne 0 ]]; then
     sudo_cmd=(sudo)
   fi
-  echo "Installing: ${APT_PACKAGES[*]}"
-  "${sudo_cmd[@]}" apt-get update -qq
-  "${sudo_cmd[@]}" apt-get install -y -qq "${APT_PACKAGES[@]}"
+  echo "Installing: ${apt_packages[*]}"
+  "${sudo_cmd[@]}" apt-get update -qq || return 1
+  "${sudo_cmd[@]}" apt-get install -y -qq "${apt_packages[@]}" || return 1
 }
 
-# --- noexec temp directory --------------------------------------------------
-
-EXEC_TMPDIR="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/actions-sast-sonarqube-tmp"
-
-# True if the mount holding $TMPDIR (default /tmp) is noexec. The longest
+# True if the mount holding the given directory is noexec. The longest
 # matching mount point wins, so /var/tmp can be exec-able under a noexec /var.
-tmp_is_noexec() {
+bde_dir_is_noexec() {
+  local dir="$1"
   local mounts_file="${BOOTSTRAP_MOUNTS_FILE:-/proc/mounts}"
-  local dir="${TMPDIR:-/tmp}"
   local best_len=-1 best_opts="" mnt opts
   [[ -r "$mounts_file" ]] || return 1
   while read -r _ mnt _ opts _; do
     if [[ "$mnt" == "/" || "$dir" == "$mnt" || "$dir" == "$mnt"/* ]]; then
-      if (( ${#mnt} > best_len )); then
+      if ((${#mnt} > best_len)); then
         best_len=${#mnt}
         best_opts="$opts"
       fi
@@ -156,91 +123,167 @@ tmp_is_noexec() {
   [[ ",${best_opts}," == *,noexec,* ]]
 }
 
-report_tmpdir() {
-  if tmp_is_noexec; then
-    echo
+# Handle a noexec TMPDIR. Sourced (and not --check), point TMPDIR at an
+# exec-able directory in the caller's shell; otherwise just say what to do.
+# Returns 0 if TMPDIR was noexec (whether or not it was fixed), 1 if fine.
+bde_handle_tmpdir() {
+  bde_dir_is_noexec "${TMPDIR:-/tmp}" || return 1
+  echo
+  if ((sourced && !check_only)); then
+    if bde_dir_is_noexec "$exec_tmpdir"; then
+      echo "Temp directory ${TMPDIR:-/tmp} is mounted noexec, and so is ${exec_tmpdir}." >&2
+      echo "Point TMPDIR at a directory on an exec-able mount." >&2
+      return 0
+    fi
+    mkdir -p "$exec_tmpdir" && chmod 700 "$exec_tmpdir" || return 0
+    export TMPDIR="$exec_tmpdir"
+    echo "Temp directory was mounted noexec; TMPDIR is now ${exec_tmpdir} in this shell"
+    echo "(the run_scan tests need to execute the fake binaries they write there)."
+  else
     echo "Temp directory ${TMPDIR:-/tmp} is mounted noexec. The run_scan tests write fake"
     echo "binaries there and must execute them, so run the tests with an exec-able one:"
-    echo "  export TMPDIR=${EXEC_TMPDIR}"
-    return 0
+    echo "  export TMPDIR=${exec_tmpdir}"
+    echo "(or source this script instead of running it, and it will set it for you)"
   fi
-  return 1
+  return 0
 }
 
-# --- main -------------------------------------------------------------------
+bde_main() {
+  local sourced="$1"
+  shift
+  local repo_root venv_dir exec_tmpdir
+  local self_dir="${BASH_SOURCE[0]%/*}"
+  [[ "${BASH_SOURCE[0]}" == */* ]] || self_dir="."
+  repo_root="$(cd "${self_dir}/.." && pwd)" || return 1
+  venv_dir="${repo_root}/.venv"
+  exec_tmpdir="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/actions-sast-sonarqube-tmp"
+  local check_only=0 install_system=0 skip_pip=0 run_tests=0
+  local -a missing_required=() apt_packages=()
 
-check_system
+  while (($# > 0)); do
+    case "$1" in
+      --check) check_only=1 ;;
+      --system) install_system=1 ;;
+      --venv-dir)
+        if (($# < 2)); then
+          echo "--venv-dir needs a directory" >&2
+          return 2
+        fi
+        venv_dir="$2"
+        shift
+        ;;
+      --no-install) skip_pip=1 ;;
+      --run-tests) run_tests=1 ;;
+      -h | --help)
+        bde_usage
+        return 0
+        ;;
+      *)
+        echo "unknown option: $1 (see --help)" >&2
+        return 2
+        ;;
+    esac
+    shift
+  done
 
-if (( ${#MISSING_REQUIRED[@]} > 0 )); then
-  if (( CHECK_ONLY )); then
+  bde_check_system
+
+  if ((${#missing_required[@]} > 0)); then
+    if ((check_only)); then
+      echo
+      echo "Missing: ${missing_required[*]}"
+      echo "Run: scripts/bootstrap_dev_env.sh --system   (or: sudo apt-get install -y ${apt_packages[*]:-<package>})"
+      bde_handle_tmpdir || true
+      return 1
+    fi
+    if ((install_system)); then
+      bde_install_system_packages || return 1
+      bde_check_system
+    fi
+    if ((${#missing_required[@]} > 0)); then
+      echo
+      echo "Missing: ${missing_required[*]}"
+      echo "Re-run with --system to install them with apt-get, or: sudo apt-get install -y ${apt_packages[*]:-<package>}" >&2
+      return 1
+    fi
+  fi
+
+  if ((check_only)); then
+    bde_handle_tmpdir || true
     echo
-    echo "Missing: ${MISSING_REQUIRED[*]}"
-    echo "Run: scripts/bootstrap_dev_env.sh --system   (or: sudo apt-get install -y ${APT_PACKAGES[*]:-<package>})"
-    report_tmpdir || true
-    exit 1
+    echo "All required tools are present."
+    return 0
   fi
-  if (( INSTALL_SYSTEM )); then
-    install_system_packages
-    check_system
+
+  echo
+  echo "Virtualenv: ${venv_dir}"
+  if [[ -x "${venv_dir}/bin/python" ]]; then
+    echo "  exists, reusing"
+  else
+    python3 -m venv "${venv_dir}" || return 1
+    echo "  created"
   fi
-  if (( ${#MISSING_REQUIRED[@]} > 0 )); then
+
+  if ((skip_pip)); then
+    echo "  --no-install: skipping pip and verification"
+  else
+    echo "Installing requirements-dev.txt..."
+    "${venv_dir}/bin/python" -m pip install --quiet --upgrade pip || return 1
+    "${venv_dir}/bin/python" -m pip install --quiet -r "${repo_root}/requirements-dev.txt" || return 1
+
+    echo "Verifying:"
+    "${venv_dir}/bin/python" -m pytest --version 2>&1 | sed 's/^/  /'
+    "${venv_dir}/bin/shellcheck" --version | sed -n '1,2p' | sed 's/^/  /'
+  fi
+
+  local tmp_was_noexec=0
+  if bde_handle_tmpdir; then
+    tmp_was_noexec=1
+  fi
+
+  if ((run_tests)); then
+    if ((skip_pip)); then
+      echo "--run-tests needs the dev requirements; drop --no-install." >&2
+      return 2
+    fi
+    # A subshell, so the TMPDIR it may need doesn't leak into the caller's.
     echo
-    echo "Missing: ${MISSING_REQUIRED[*]}"
-    echo "Re-run with --system to install them with apt-get, or: sudo apt-get install -y ${APT_PACKAGES[*]:-<package>}" >&2
-    exit 1
+    echo "Running the unit tests and shellcheck..."
+    (
+      if ((tmp_was_noexec)); then
+        mkdir -p "${exec_tmpdir}" && export TMPDIR="${exec_tmpdir}"
+      fi
+      cd "${repo_root}" || exit 1
+      "${venv_dir}/bin/python" -m pytest tests/ -q && "${venv_dir}/bin/shellcheck" scripts/*.sh
+    ) || return 1
+    echo "OK"
+  else
+    echo
+    echo "Ready. To run the tests:"
+    echo "  source ${venv_dir}/bin/activate"
+    echo "  pytest tests/ -v && shellcheck scripts/*.sh"
   fi
-fi
+}
 
-if (( CHECK_ONLY )); then
-  report_tmpdir || true
-  echo
-  echo "All required tools are present."
-  exit 0
-fi
+# Sourced, this runs in the caller's shell, so it must not leave anything
+# behind: unset every helper (and this function itself), keeping the result
+# code in a local that dies with the function.
+bde_cleanup() {
+  local rc="$1"
+  unset -f bde_usage bde_report bde_require_tool bde_check_python bde_check_system \
+    bde_install_system_packages bde_dir_is_noexec bde_handle_tmpdir bde_main bde_cleanup
+  return "$rc"
+}
 
-echo
-echo "Virtualenv: ${VENV_DIR}"
-if [[ -x "${VENV_DIR}/bin/python" ]]; then
-  echo "  exists, reusing"
+# Entry point. Sourced: no shell-wide options (an errexit would close the
+# caller's terminal on the first failing command) and report through the
+# return code. Run: strict mode, and exit with the code.
+if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
+  bde_main 1 "$@"
+  bde_cleanup $?
+  return $?
 else
-  python3 -m venv "${VENV_DIR}"
-  echo "  created"
-fi
-
-if (( SKIP_PIP )); then
-  echo "  --no-install: skipping pip and verification"
-else
-  echo "Installing requirements-dev.txt..."
-  "${VENV_DIR}/bin/python" -m pip install --quiet --upgrade pip
-  "${VENV_DIR}/bin/python" -m pip install --quiet -r "${REPO_ROOT}/requirements-dev.txt"
-
-  echo "Verifying:"
-  "${VENV_DIR}/bin/python" -m pytest --version 2>&1 | sed 's/^/  /'
-  "${VENV_DIR}/bin/shellcheck" --version | sed -n '1,2p' | sed 's/^/  /'
-fi
-
-NOEXEC=0
-if report_tmpdir; then
-  NOEXEC=1
-fi
-
-if (( RUN_TESTS )); then
-  if (( SKIP_PIP )); then
-    echo "--run-tests needs the dev requirements; drop --no-install." >&2
-    exit 2
-  fi
-  if (( NOEXEC )); then
-    mkdir -p "${EXEC_TMPDIR}"
-    export TMPDIR="${EXEC_TMPDIR}"
-  fi
-  echo
-  echo "Running the unit tests and shellcheck..."
-  (cd "${REPO_ROOT}" && "${VENV_DIR}/bin/python" -m pytest tests/ -q \
-    && "${VENV_DIR}/bin/shellcheck" scripts/*.sh)
-  echo "OK"
-else
-  echo
-  echo "Ready. To run the tests:"
-  echo "  source ${VENV_DIR}/bin/activate"
-  echo "  pytest tests/ -v && shellcheck scripts/*.sh"
+  set -euo pipefail
+  bde_main 0 "$@"
+  exit $?
 fi
