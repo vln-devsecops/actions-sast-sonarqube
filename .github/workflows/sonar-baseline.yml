@@ -69,6 +69,17 @@ on:
           matches this action's v1 behavior.
         type: boolean
         default: false
+      sonar-wait-timeout-seconds:
+        description: >-
+          How long to wait, in seconds, for the ephemeral SonarQube to report
+          UP before failing the job. Default 300 (wait_for_sonarqube.sh's
+          historical value, so existing callers see no change). Raise it on
+          a busy self-hosted runner, where SonarQube's cold start (a JVM plus
+          Elasticsearch) can exceed 300s under CPU contention. Keep it well
+          under timeout-minutes, which caps the whole job. Must be a
+          positive integer.
+        type: number
+        default: 300
       timeout-minutes:
         description: >-
           Value for the job's timeout-minutes. Default 30 (this job's
@@ -115,7 +126,7 @@ jobs:
   baseline-scan:
     if: contains(fromJSON(inputs.baseline-branches), github.ref_name)
     runs-on: ${{ inputs.runner-type }}
-    # Every long step below has its own deadline (wait_for_sonarqube.sh 300s,
+    # Every long step below has its own deadline (wait_for_sonarqube.sh, 300s by default,
     # run_scan.sh 600s), but image pulls and `docker compose up` don't - so
     # cap the job rather than inherit the 6-hour default on a wedged runner.
     # See the timeout-minutes input's description for why dotnet-mode
@@ -199,6 +210,8 @@ jobs:
         run: docker compose -f .sast-sonarqube/docker-compose.ephemeral.yml up -d
 
       - name: Wait for SonarQube to be ready
+        env:
+          SONAR_WAIT_TIMEOUT_SECONDS: ${{ inputs.sonar-wait-timeout-seconds }}
         run: .sast-sonarqube/scripts/wait_for_sonarqube.sh http://localhost:${SONAR_HOST_PORT}
 
       - name: Bootstrap admin token
