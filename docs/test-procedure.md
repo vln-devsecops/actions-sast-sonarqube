@@ -18,8 +18,21 @@ change that touches the scan/diff/policy pipeline itself.
 
 ## 1. Unit tests (local, fast, no Docker)
 
+On a fresh VM or runner, set everything up first:
+
 ```sh
-pip install -r requirements-dev.txt
+scripts/bootstrap_dev_env.sh --system   # apt-get any missing system packages, create .venv, install requirements-dev.txt
+scripts/bootstrap_dev_env.sh --check    # just report what is installed, change nothing
+scripts/bootstrap_dev_env.sh --run-tests  # bootstrap, then run the unit tests and shellcheck
+```
+
+It needs `python3` (3.10+, with `venv`), `git`, `curl` and `jq`; `docker` is
+optional and only the end-to-end run below uses it. It also detects a
+`noexec` temp directory (see below) and prints the `TMPDIR` to use. Or, with
+those tools already present, by hand:
+
+```sh
+pip install -r requirements-dev.txt   # pytest, pytest-cov, shellcheck
 pytest tests/ -v --cov=scripts --cov-report=term-missing
 shellcheck scripts/*.sh
 ```

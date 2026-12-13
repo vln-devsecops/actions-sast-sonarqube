@@ -742,7 +742,8 @@ mode - see above.)
 ## Testing
 
 ```sh
-pip install -r requirements-dev.txt
+scripts/bootstrap_dev_env.sh   # venv + requirements-dev.txt (pytest, shellcheck); --help for options
+source .venv/bin/activate
 pytest tests/ -v
 ```
 
