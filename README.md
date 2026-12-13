@@ -203,6 +203,15 @@ On the reusable workflows, `timeout-minutes` (default `30`, unchanged) may
 need raising in `dotnet` mode: the PR workflow's fallback path is a second
 restore + build + scan on top of the head scan's, in one job.
 
+Both reusable workflows also take `sonar-wait-timeout-seconds` (default `300`,
+unchanged): how long to wait for the ephemeral SonarQube to report `UP`. On a
+busy self-hosted runner its cold start (a JVM plus Elasticsearch) can exceed
+300s under CPU contention, which fails the job at "Wait for SonarQube to be
+ready" with `Timed out ... (last status: <unreachable>)`; raise it (for
+example `900`) and keep it well under `timeout-minutes`. It must be a
+positive integer. `scripts/wait_for_sonarqube.sh` reads it as
+`SONAR_WAIT_TIMEOUT_SECONDS`.
+
 ```yaml
 # a .NET repo, calling the action directly (SonarQube already up - see
 # ci.yml's dotnet-e2e job for the stack setup steps)
