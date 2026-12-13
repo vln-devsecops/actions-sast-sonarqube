@@ -36,7 +36,7 @@ action.yml                     Composite action: "run one scan against a
   sonar-baseline.yml           Reusable workflow (workflow_call). Scans HEAD
                                 of a push to a baseline branch, uploads
                                 findings (JSON) and the report (Markdown) as
-                                artifact "sonar-baseline-<sha>".
+                                artifact "sonar-baseline-<project-key>-<sha>".
 
   sonar-pr.yml                 Reusable workflow (workflow_call). Resolves a
                                 baseline (see below), scans PR HEAD, diffs,
@@ -55,10 +55,10 @@ See [`docs/design.md`](docs/design.md) for architecture-level rationale
 
 `sonar-pr.yml` tries, in order:
 
-1. **Tier a**: artifact `sonar-baseline-<merge-base-sha>` - the commit the PR
+1. **Tier a**: artifact `sonar-baseline-<project-key>-<merge-base-sha>` - the commit the PR
    actually branched off from. This is what most PRs hit, since the baseline
    workflow runs on every push to the target branch.
-2. **Tier b**: artifact `sonar-baseline-<target-branch-HEAD-sha>` - a
+2. **Tier b**: artifact `sonar-baseline-<project-key>-<target-branch-HEAD-sha>` - a
    reasonable second choice when (1) aged out or predates the baseline
    workflow's existence.
 3. **Fallback**: neither artifact can be verified. Scan the target branch's *current*
@@ -92,7 +92,11 @@ way: a real head build failure still fails the job exactly as today.
 
 `actions/download-artifact` alone can only see artifacts from the *same*
 run. `scripts/find_baseline_artifact.py` uses the GitHub REST API to list
-repo artifacts named `sonar-baseline-<sha>`. It only accepts non-expired artifacts from
+repo artifacts named `sonar-baseline-<project-key>-<sha>` (characters
+artifact names can't hold, such as `:`, become `_`), so a repo that scans several
+projects keeps one baseline per `project-key` and a PR scan never resolves another
+project's. Artifacts published before this naming (`sonar-baseline-<sha>`) are
+not found: expect one-off fallback scans until the next baseline push. It only accepts non-expired artifacts from
 completed, successful push runs in the same repo on that exact branch and
 commit. Since GitHub attributes reusable workflow runs to their caller,
 the lookup checks the qualified reusable workflow reference to
@@ -138,7 +142,7 @@ of every finding with its rule, severity, and exact `path:line`, covering
 the full current finding set rather than just what changed in one PR (Check
 Run annotations already cover new findings inline-on-diff for that).
 
-`sonar-baseline.yml` bundles it into the `sonar-baseline-<sha>` artifact
+`sonar-baseline.yml` bundles it into the `sonar-baseline-<project-key>-<sha>` artifact
 alongside the JSON. `sonar-pr.yml` uploads the PR head scan's report as its
 own artifact and links it from the job's step summary.
 

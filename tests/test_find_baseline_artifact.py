@@ -9,7 +9,8 @@ import find_baseline_artifact as lookup
 REPO = "example/app"
 BRANCH = "release/stable"
 SHA = "a" * 40
-NAME = f"sonar-baseline-{SHA}"
+PROJECT = "app-fixtures"
+NAME = f"sonar-baseline-{PROJECT}-{SHA}"
 WORKFLOW = "vln-devsecops/actions-sast-sonarqube/.github/workflows/sonar-baseline.yml@v1"
 API = f"https://api.github.com/repos/{REPO}"
 
@@ -75,7 +76,7 @@ def test_does_not_consider_artifacts_without_confirmed_target_protection(monkeyp
     get = Mock(return_value=branch_info)
     monkeypatch.setattr(lookup, "gh_api_get", get)
 
-    assert lookup.find_artifact(REPO, BRANCH, SHA, "token", require_protected=True) is None
+    assert lookup.find_artifact(REPO, BRANCH, SHA, PROJECT, "token", require_protected=True) is None
     get.assert_called_once_with(f"{API}/branches/release%2Fstable", "token")
 
 
@@ -99,7 +100,7 @@ def test_reuses_artifacts_from_unprotected_branch_by_default(monkeypatch):
 
     monkeypatch.setattr(lookup, "gh_api_get", get)
 
-    assert lookup.find_artifact(REPO, BRANCH, SHA, "token") == candidate
+    assert lookup.find_artifact(REPO, BRANCH, SHA, PROJECT, "token") == candidate
     assert not any("/branches/" in url for url in requested)
 
 
@@ -109,7 +110,7 @@ def test_default_still_applies_run_provenance_checks(monkeypatch):
     })
     monkeypatch.setattr(lookup, "gh_api_get", lambda url, token: responses[url])
 
-    assert lookup.find_artifact(REPO, BRANCH, SHA, "token") is None
+    assert lookup.find_artifact(REPO, BRANCH, SHA, PROJECT, "token") is None
 
 
 def test_required_protection_accepts_confirmed_protected_branch(monkeypatch):
@@ -119,7 +120,7 @@ def test_required_protection_accepts_confirmed_protected_branch(monkeypatch):
     })
     monkeypatch.setattr(lookup, "gh_api_get", lambda url, token: responses[url])
 
-    assert lookup.find_artifact(REPO, BRANCH, SHA, "token", require_protected=True) == candidate
+    assert lookup.find_artifact(REPO, BRANCH, SHA, PROJECT, "token", require_protected=True) == candidate
 
 
 @pytest.mark.parametrize(("job", "expected"), [
@@ -143,7 +144,7 @@ def test_lookup_requires_executed_baseline_upload(monkeypatch, job, expected):
     }
     monkeypatch.setattr(lookup, "gh_api_get", lambda url, token: responses[url])
 
-    assert lookup.find_artifact(REPO, BRANCH, SHA, "token") == (candidate if expected else None)
+    assert lookup.find_artifact(REPO, BRANCH, SHA, PROJECT, "token") == (candidate if expected else None)
 
 
 def test_lookup_paginates_past_invalid_candidates(monkeypatch):
@@ -158,7 +159,7 @@ def test_lookup_paginates_past_invalid_candidates(monkeypatch):
     }
     monkeypatch.setattr(lookup, "gh_api_get", lambda url, token: responses[url])
 
-    assert lookup.find_artifact(REPO, BRANCH, SHA, "token") == candidate
+    assert lookup.find_artifact(REPO, BRANCH, SHA, PROJECT, "token") == candidate
 
 
 def test_zip_extraction_cannot_escape_the_destination_directory(tmp_path):
@@ -188,3 +189,23 @@ def test_zip_extraction_cannot_escape_the_destination_directory(tmp_path):
     assert extracted == {"ESCAPED", "absolute/ESCAPED", "legit.json"}
     for path in dest.rglob("*"):
         assert dest in path.parents or path.parent == dest
+
+
+def test_artifact_name_includes_project_key_and_sha():
+    assert lookup.artifact_name("proj", SHA) == f"sonar-baseline-proj-{SHA}"
+
+
+def test_artifact_name_differs_per_project():
+    assert lookup.artifact_name("a", SHA) != lookup.artifact_name("b", SHA)
+
+
+def test_artifact_name_replaces_characters_artifacts_cannot_contain():
+    # SonarQube keys may contain ":"; upload-artifact rejects it.
+    assert lookup.artifact_name("org:app/x*y", SHA) == f"sonar-baseline-org_app_x_y-{SHA}"
+
+
+def test_other_projects_artifact_is_not_selected(monkeypatch):
+    other = artifact(1, name=lookup.artifact_name("other-project", SHA))
+    responses = {f"{API}/actions/artifacts?name={NAME}&per_page=100&page=1": {"artifacts": [other]}}
+    monkeypatch.setattr(lookup, "gh_api_get", lambda url, token: responses[url])
+    assert lookup.find_artifact(REPO, BRANCH, SHA, PROJECT, "token") is None

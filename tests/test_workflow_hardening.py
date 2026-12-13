@@ -734,3 +734,21 @@ def test_baseline_branch_protection_requirement_is_opt_in():
         assert 'if [[ "$REQUIRE_PROTECTED" == "true" ]]; then' in step["run"]
         assert "protection_args+=(--require-protected)" in step["run"]
         assert '"${protection_args[@]}"' in step["run"]
+
+
+def test_baseline_scoping_is_wired_per_project_and_per_check():
+    """Both lookup tiers pass the project key, the baseline upload uses the
+    name helper's output, and the PR comment is scoped by check-name."""
+    for step in (s for s in _pr_steps() if s.get("id") in ("tier-a", "tier-b")):
+        assert step["env"]["PROJECT_KEY"] == "${{ inputs.project-key }}"
+        assert '--project-key "$PROJECT_KEY"' in step["run"]
+
+    baseline = dict(_steps("sonar-baseline.yml"))["baseline-scan"]
+    naming = next(s for s in baseline if s.get("id") == "artifact-name")
+    assert "baseline_artifact_name.py" in naming["run"]
+    upload = next(s for s in baseline if s.get("name") == "Upload baseline findings artifact")
+    assert upload["with"]["name"] == "${{ steps.artifact-name.outputs.name }}"
+
+    comment = next(s for s in _pr_steps() if "post_pr_comment.py" in (s.get("run") or ""))
+    assert comment["env"]["CHECK_NAME"] == "${{ inputs.check-name }}"
+    assert '--check-name "$CHECK_NAME"' in comment["run"]

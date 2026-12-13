@@ -7,6 +7,7 @@ Prints "true" or "false" to stdout (nothing else) so a workflow step can do:
 import argparse
 import io
 import os
+import re
 import sys
 import urllib.parse
 import zipfile
@@ -21,6 +22,16 @@ def gh_api_get(url, token):  # pragma: no cover - network I/O, validated live
 ITEMS_PER_PAGE = 100
 BASELINE_WORKFLOW = "vln-devsecops/actions-sast-sonarqube/.github/workflows/sonar-baseline.yml"
 MAX_PAGES = 20
+
+
+def artifact_name(project_key, sha):
+    """Baseline artifact name, scoped to the scanned project so one repo's
+    scans of different projects never resolve each other's baseline.
+
+    Characters upload-artifact rejects (e.g. ":" and "/", which SonarQube
+    keys may contain) become "_". sonar-baseline.yml names its upload with
+    this same function (via baseline_artifact_name.py)."""
+    return f"sonar-baseline-{re.sub(r'[^A-Za-z0-9._-]', '_', project_key)}-{sha}"
 
 
 def is_baseline_run(run, run_id, repo, branch, sha):
@@ -84,7 +95,7 @@ def list_items(url, token, key, **params):
             break
 
 
-def find_artifact(repo, branch, sha, token, require_protected=False):
+def find_artifact(repo, branch, sha, project_key, token, require_protected=False):
     """Find a verified baseline artifact for `sha` on `branch`.
 
     With `require_protected`, artifacts are only considered when the target
@@ -99,7 +110,7 @@ def find_artifact(repo, branch, sha, token, require_protected=False):
             print(f"Skipping baseline artifacts: target branch '{branch}' is not verified as protected.", file=sys.stderr)
             return None
 
-    name = f"sonar-baseline-{sha}"
+    name = artifact_name(project_key, sha)
     artifacts = list_items(f"{api_repo}/actions/artifacts", token, "artifacts", name=name)
 
     def verify_run(run_id):
@@ -138,6 +149,7 @@ def main():  # pragma: no cover - CLI glue over the above, validated live
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, help="owner/repo")
     parser.add_argument("--branch", required=True, help="PR target branch name")
+    parser.add_argument("--project-key", required=True, help="SonarQube project key the baseline must have scanned")
     parser.add_argument("--sha", required=True, help="exact target commit SHA for this lookup tier")
     parser.add_argument("--dest", required=True, help="directory to extract the artifact into")
     parser.add_argument(
@@ -150,8 +162,8 @@ def main():  # pragma: no cover - CLI glue over the above, validated live
     if not token:
         raise SystemExit("GITHUB_TOKEN environment variable is required")
 
-    artifact = find_artifact(args.repo, args.branch, args.sha, token, args.require_protected)
-    name = f"sonar-baseline-{args.sha}"
+    artifact = find_artifact(args.repo, args.branch, args.sha, args.project_key, token, args.require_protected)
+    name = artifact_name(args.project_key, args.sha)
 
     if artifact is None:
         print(f"No verified artifact named '{name}' found in {args.repo}.", file=sys.stderr)

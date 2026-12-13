@@ -230,6 +230,18 @@ jobs:
           import-roslyn-issues: ${{ inputs.import-roslyn-issues }}
           nuget-auth-token: ${{ secrets.nuget-auth-token }}
 
+      - name: Name baseline artifact
+        id: artifact-name
+        env:
+          PROJECT_KEY: ${{ inputs.project-key }}
+          SHA: ${{ github.sha }}
+        run: |
+          # Scoped by project so a repo scanning several projects publishes
+          # (and PR scans resolve) one baseline each.
+          name="$(python3 .sast-sonarqube/scripts/baseline_artifact_name.py \
+            --project-key "$PROJECT_KEY" --sha "$SHA")"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+
       - name: Upload baseline findings artifact
         # Bundles the machine-readable JSON (what sonar-pr.yml's baseline
         # resolution actually reads back - see find_baseline_artifact.py)
@@ -239,7 +251,7 @@ jobs:
         # at the end of this job).
         uses: actions/upload-artifact@v7
         with:
-          name: sonar-baseline-${{ github.sha }}
+          name: ${{ steps.artifact-name.outputs.name }}
           path: |
             ${{ steps.scan.outputs.findings-json }}
             ${{ steps.scan.outputs.findings-report }}
