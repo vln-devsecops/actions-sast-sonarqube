@@ -197,7 +197,8 @@ action to use it instead of the CLI. Inputs:
 | `build-command` | `""` | Required with `dotnet`, rejected with `cli`. Builds the code, e.g. `dotnet build MySolution.sln`. Runs with `bash -c` from `project-base-dir`, between `begin` and `end`. `SONAR_TOKEN` is removed from its environment, but the build can still read the token (see the trust note). |
 | `dotnet-version` | `10.0.x` | Passed to `actions/setup-dotnet`, which runs only in `dotnet` mode. |
 | `import-roslyn-issues` | `"false"` | `"true"` also imports the project's own Roslyn analyzer issues (StyleCop, CA*, compiler warnings). By default only Sonar's own C# rules are reported (`sonar.cs.roslyn.ignoreIssues=true`). |
-| `nuget-auth-token` | `""` | Optional. A credential for a private NuGet feed `build-command` needs to restore from. Exposed as `NUGET_AUTH_TOKEN` to the "Run SonarQube scan" step - never to the fetch/report steps after it, and removed from the scanner install, `begin` and `end` - so **everything `build-command` runs can read it** (see the trust note below). Use only a narrowly scoped, short-lived, read-only feed credential, never a signing key or a token-minting key. On `sonar-pr.yml`/`sonar-baseline.yml` this is a `secrets:` input, not a plain `with:` one (see below). |
+| `nuget-auth-token` | `""` | Optional. A credential for a private NuGet feed `build-command` needs to restore from. Exposed as `NUGET_AUTH_TOKEN` to the "Run SonarQube scan" step - never to the fetch/report steps after it, and removed from the scanner install, `begin` and `end` - so **everything `build-command` runs can read it** (see the trust note below), unless `restore-command` is set. Use only a narrowly scoped, short-lived, read-only feed credential, never a signing key or a token-minting key. On `sonar-pr.yml`/`sonar-baseline.yml` this is a `secrets:` input, not a plain `with:` one (see below). |
+| `restore-command` | `""` | Optional, `dotnet` only (rejected with `cli`). Restores packages in a step of its own **before** the scan, e.g. `dotnet restore MySolution.sln`. With it set, only that step gets `NUGET_AUTH_TOKEN`; `build-command` (which should then not restore again, e.g. `dotnet build --no-restore MySolution.sln`), `begin` and `end` get no credential. Narrows the exposure but is not a sandbox - see "Keeping the NuGet credential out of the build" below. |
 
 On the reusable workflows, `timeout-minutes` (default `30`, unchanged) may
 need raising in `dotnet` mode: the PR workflow's fallback path is a second
@@ -336,7 +337,8 @@ MSBuild files and scripts, NuGet package build tasks, analyzers, source
 generators - can read it and send it anywhere the runner can reach. Removing
 it from a child process's environment would not help, for the same
 `/proc/$PPID/environ` reason as the Sonar token. Unlike the Sonar token, it
-outlives the job, so treat it as handed to the code under scan. So `dotnet` mode can't defend the gate against an
+outlives the job, so treat it as handed to the code under scan. Setting
+`restore-command` narrows this (see below). So `dotnet` mode can't defend the gate against an
 untrusted author within one job:
 
 - Run it automatically only for PRs from branches in the same repository
@@ -506,6 +508,53 @@ secret through, the fork's `build-command` gets it. If the secret is not
 wired through, a private-feed restore fails loudly (the action already
 fails the job on any `build-command` failure) rather than silently scanning
 nothing.
+
+#### Keeping the NuGet credential out of the build
+
+Set `restore-command` alongside `nuget-auth-token`, and make
+`build-command` skip its own restore:
+
+```yaml
+    with:
+      scanner-mode: dotnet
+      restore-command: dotnet restore MySolution.sln
+      build-command: dotnet build --no-restore MySolution.sln
+    secrets:
+      nuget-auth-token: ${{ secrets.MY_PRIVATE_FEED_TOKEN }}
+```
+
+The restore then runs in its own step, before the scan, and is the only
+step that gets `NUGET_AUTH_TOKEN`. The scan step - `build-command`,
+`begin`, `end` - runs with an empty one, and fails
+(`nuget-auth-token-in-build`) before building if the token reaches it
+anyway. After the restore, `scripts/run_restore.sh`:
+
+- runs the command with MSBuild node reuse disabled, then shuts down the
+  dotnet build servers (MSBuild, Razor, `VBCSCompiler`). Otherwise those
+  stay running with the token in their environment and the build would
+  run inside them;
+- fails the step (`restore-left-processes`), and kills what it found, if
+  any process the command started is still running after a short wait.
+  It recognizes them by a random marker in their environment, not by the
+  token, so it never touches another job's processes on a shared
+  self-hosted runner.
+
+What that buys, and what it doesn't:
+
+- **Protected:** everything that only runs at build time - NuGet package
+  build tasks and `.props`/`.targets` (NuGet leaves package imports out of
+  the restore evaluation), analyzers, source generators, the compiler,
+  tests or other steps `build-command` runs - and anything that reads a
+  parent process's environment during the scan step.
+- **Not protected:** code that runs during restore. Restore evaluates the
+  repository's own MSBuild files (`Directory.Build.props`/`.targets`,
+  targets hooked into restore) and resolves MSBuild project SDKs, so a pull
+  request can still read the token by changing those. Keep using a narrowly
+  scoped, short-lived, read-only feed credential.
+- `restore-command` must not write the token to disk: `dotnet nuget add
+  source --password ...` stores it in a `NuGet.config` that the build can
+  read. Reference it from your `NuGet.config` as `%NUGET_AUTH_TOKEN%`
+  instead.
 
 #### Reusable-workflow event context
 

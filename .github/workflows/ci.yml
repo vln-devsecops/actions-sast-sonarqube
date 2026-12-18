@@ -141,6 +141,46 @@ jobs:
             exit 1
           fi
 
+      # restore-command (#82): the credential is used by the restore step
+      # only. build-command checks every process it can see for it - the
+      # "Bad case: credential visible to build-command" step below runs the
+      # same check WITHOUT restore-command and must fail, so this one
+      # passing means the check works and the credential really is gone.
+      - name: Scan fixtures-dotnet/tiny with restore-command
+        id: tiny_restore
+        uses: ./
+        with:
+          sonar-host-url: http://localhost:${{ env.SONAR_HOST_PORT }}
+          sonar-token: ${{ steps.bootstrap.outputs.token }}
+          project-key: dotnet-tiny-restore
+          project-base-dir: fixtures-dotnet/tiny
+          scm-disabled: "true"
+          scanner-mode: dotnet
+          nuget-auth-token: ci-canary-not-a-secret
+          restore-command: dotnet restore Tiny.slnx
+          build-command: |
+            dotnet build --no-restore Tiny.slnx || exit 1;
+            # Match grep's output, not its exit status: it exits 2 when any
+            # /proc/*/environ is unreadable, matches or not.
+            needle="NUGET_AUTH_TOKEN=""ci-canary-not-a-secret";
+            leaks="$(grep -l -s -z -x -F "$needle" /proc/[0-9]*/environ || true)";
+            if [[ -n "$leaks" ]]; then
+              echo "::error::nuget-auth-token is visible to build-command, in: ${leaks//$'\n'/ }";
+              exit 1;
+            fi
+
+      - name: Assert the restore-command scan found the pinned rules
+        env:
+          FINDINGS_JSON: ${{ steps.tiny_restore.outputs.findings-json }}
+        run: |
+          set -euo pipefail
+          for rule in csharpsquid:S1144 csharpsquid:S1313; do
+            if ! jq -e --arg rule "$rule" 'any(.[]; .rule == $rule)' "$FINDINGS_JSON" > /dev/null; then
+              echo "::error::expected ${rule} in ${FINDINGS_JSON}"
+              exit 1
+            fi
+          done
+
       - name: "Bad case: broken build"
         id: broken_build
         continue-on-error: true
@@ -207,6 +247,58 @@ jobs:
           project-base-dir: fixtures-dotnet/tiny
           scanner-mode: dotnet
 
+      - name: "Bad case: credential visible to build-command (no restore-command)"
+        # Proves the check in "Scan fixtures-dotnet/tiny with
+        # restore-command" detects the credential when it IS there.
+        id: canary_visible
+        continue-on-error: true
+        uses: ./
+        with:
+          sonar-host-url: http://localhost:${{ env.SONAR_HOST_PORT }}
+          sonar-token: ${{ steps.bootstrap.outputs.token }}
+          project-key: dotnet-canary-visible
+          project-base-dir: fixtures-dotnet/tiny
+          scm-disabled: "true"
+          scanner-mode: dotnet
+          nuget-auth-token: ci-canary-not-a-secret
+          build-command: |
+            dotnet build Tiny.slnx || exit 1;
+            # Match grep's output, not its exit status: it exits 2 when any
+            # /proc/*/environ is unreadable, matches or not.
+            needle="NUGET_AUTH_TOKEN=""ci-canary-not-a-secret";
+            leaks="$(grep -l -s -z -x -F "$needle" /proc/[0-9]*/environ || true)";
+            if [[ -n "$leaks" ]]; then
+              echo "::error::nuget-auth-token is visible to build-command, in: ${leaks//$'\n'/ }";
+              exit 1;
+            fi
+
+      - name: "Bad case: restore-command leaves a process running"
+        id: restore_lingering
+        continue-on-error: true
+        uses: ./
+        with:
+          sonar-host-url: http://localhost:${{ env.SONAR_HOST_PORT }}
+          sonar-token: ${{ steps.bootstrap.outputs.token }}
+          project-key: dotnet-restore-lingering
+          project-base-dir: fixtures-dotnet/tiny
+          scm-disabled: "true"
+          scanner-mode: dotnet
+          nuget-auth-token: ci-canary-not-a-secret
+          restore-command: 'dotnet restore Tiny.slnx && ( sleep 600 > /dev/null 2>&1 & )'
+          build-command: dotnet build --no-restore Tiny.slnx
+
+      - name: "Bad case: restore-command in cli mode"
+        id: restore_cli
+        continue-on-error: true
+        uses: ./
+        with:
+          sonar-host-url: http://localhost:${{ env.SONAR_HOST_PORT }}
+          sonar-token: ${{ steps.bootstrap.outputs.token }}
+          project-key: dotnet-restore-cli
+          project-base-dir: fixtures-dotnet/tiny
+          scm-disabled: "true"
+          restore-command: dotnet restore Tiny.slnx
+
       - name: Assert every bad case failed the action for the expected reason
         # Outcome alone isn't enough: a typo'd fixture path, a setup-dotnet
         # failure or a bad token would fail too. failure-reason is a fixed
@@ -217,10 +309,13 @@ jobs:
           NO_CSHARP: ${{ steps.no_csharp.outcome }}|${{ steps.no_csharp.outputs.failure-reason }}|no-analyzable-projects
           DUPLICATE_GUID: ${{ steps.duplicate_guid.outcome }}|${{ steps.duplicate_guid.outputs.failure-reason }}|project-not-analyzed
           NO_BUILD_COMMAND: ${{ steps.no_build_command.outcome }}|${{ steps.no_build_command.outputs.failure-reason }}|build-command-required
+          CANARY_VISIBLE: ${{ steps.canary_visible.outcome }}|${{ steps.canary_visible.outputs.failure-reason }}|build-command-failed
+          RESTORE_LINGERING: ${{ steps.restore_lingering.outcome }}|${{ steps.restore_lingering.outputs.failure-reason }}|restore-left-processes
+          RESTORE_CLI: ${{ steps.restore_cli.outcome }}|${{ steps.restore_cli.outputs.failure-reason }}|restore-command-not-allowed
         run: |
           set -euo pipefail
           status=0
-          for case in BROKEN_BUILD PARTIAL_BUILD NO_CSHARP DUPLICATE_GUID NO_BUILD_COMMAND; do
+          for case in BROKEN_BUILD PARTIAL_BUILD NO_CSHARP DUPLICATE_GUID NO_BUILD_COMMAND CANARY_VISIBLE RESTORE_LINGERING RESTORE_CLI; do
             IFS='|' read -r outcome reason expected <<< "${!case}"
             echo "${case}: outcome=${outcome} failure-reason=${reason} (expected ${expected})"
             if [[ "$outcome" != "failure" || "$reason" != "$expected" ]]; then

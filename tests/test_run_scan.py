@@ -598,6 +598,46 @@ def test_dotnet_nuget_auth_token_does_not_reach_install_or_begin_or_end(harness)
         assert "NUGET_AUTH_TOKEN" not in env_text, f"{name} leaked NUGET_AUTH_TOKEN"
 
 
+def test_dotnet_with_restore_command_runs_without_the_nuget_token(harness):
+    """With restore-command set, action.yml restores in its own step
+    (run_restore.sh) and gives this step an empty NUGET_AUTH_TOKEN - the
+    scan runs normally; run_scan.sh does not run the restore itself."""
+    result = _dotnet(
+        harness,
+        RESTORE_COMMAND=f"echo restored > {harness.log_dir}/restore.ran",
+        NUGET_AUTH_TOKEN="",
+        BUILD_COMMAND=f"env > {harness.log_dir}/build.env",
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert not (harness.log_dir / "restore.ran").exists()
+    assert "NUGET_AUTH_TOKEN=nuget" not in (harness.log_dir / "build.env").read_text()
+
+
+def test_dotnet_with_restore_command_refuses_a_nuget_token_in_the_scan_step(harness):
+    """Fail closed if the wiring ever regresses: with restore-command set,
+    the credential must not reach this step (and so build-command)."""
+    result = _dotnet(
+        harness,
+        RESTORE_COMMAND="dotnet restore",
+        NUGET_AUTH_TOKEN="nuget-secret-token",
+        BUILD_COMMAND=f"echo built > {harness.log_dir}/build.ran",
+    )
+    assert result.returncode != 0
+    assert _output(harness, "failure-reason") == "nuget-auth-token-in-build"
+    assert not (harness.log_dir / "build.ran").exists()
+    assert harness.args("dotnet-tool.args") is None
+    assert "nuget-secret-token" not in result.stdout + result.stderr
+
+
+def test_cli_rejects_a_restore_command(harness):
+    # Silently ignored, the caller would believe their packages were
+    # restored the safe way when nothing was built at all.
+    result = harness.run(SCANNER_MODE="cli", RESTORE_COMMAND="dotnet restore")
+    assert result.returncode != 0
+    assert _output(harness, "failure-reason") == "restore-command-not-allowed"
+    assert harness.args("docker-run.args") is None
+
+
 def test_dotnet_build_command_is_not_shell_interpolated_by_the_script(harness):
     # The command is handed to `bash -c` as-is: quoting and $-expansion are
     # the build shell's, evaluated once, inside project-base-dir.
@@ -1752,7 +1792,11 @@ def test_checkout_root_of_slash_does_not_refuse_everything(ws_env):
 def test_action_documents_every_failure_reason_run_scan_can_set():
     import yaml
 
-    script = RUN_SCAN.read_text()
+    # run_restore.sh (the restore-command step) feeds the same output, and
+    # both share scan_common.sh's confinement codes.
+    script = "\n".join(
+        (REPO_ROOT / "scripts" / name).read_text() for name in ("run_scan.sh", "scan_common.sh", "run_restore.sh")
+    )
     reasons = set(re.findall(r'^\s*fail ([a-z][a-z-]+) "', script, re.M))
     # `fail "$reason"` forwards check_dotnet_projects.py's own codes.
     assert {"project-base-dir-outside-workspace", "invalid-sast-config"} <= reasons

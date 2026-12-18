@@ -8,7 +8,13 @@ from baseline_fallback import BUILD_FAILURE_REASONS, is_build_failure_reason
 
 @pytest.mark.parametrize(
     "reason",
-    ["build-command-failed", "no-analyzable-projects", "project-not-built", "project-not-analyzed"],
+    [
+        "build-command-failed",
+        "restore-command-failed",
+        "no-analyzable-projects",
+        "project-not-built",
+        "project-not-analyzed",
+    ],
 )
 def test_build_failure_reasons_are_classified_as_build_failures(reason):
     assert is_build_failure_reason(reason) is True
@@ -34,6 +40,10 @@ def test_build_failure_reasons_are_classified_as_build_failures(reason):
         "project-base-dir-outside-checkout",
         "scanner-failed",
         "check-failed",
+        "restore-command-required",
+        "restore-command-not-allowed",
+        "restore-left-processes",
+        "nuget-auth-token-in-build",
     ],
 )
 def test_infra_and_config_reasons_are_not_classified_as_build_failures(reason):
@@ -57,6 +67,7 @@ def test_every_build_failure_reason_is_a_real_run_scan_failure_reason_code():
     stop matching here."""
     assert BUILD_FAILURE_REASONS == {
         "build-command-failed",
+        "restore-command-failed",
         "no-analyzable-projects",
         "project-not-built",
         "project-not-analyzed",
@@ -64,12 +75,18 @@ def test_every_build_failure_reason_is_a_real_run_scan_failure_reason_code():
 
 
 def test_every_run_scan_failure_reason_is_classified_in_the_module_comment():
-    """Every code run_scan.sh can set is either a build-failure reason or
+    """Every code run_scan.sh, run_restore.sh or their shared
+    scan_common.sh can set is either a build-failure reason or
     named in baseline_fallback.py's "Deliberately NOT included" comment, so
     a new code (e.g. #55's workspace checks) is a conscious decision here,
     not an accident of the default."""
     root = Path(__file__).resolve().parent.parent
-    reasons = set(re.findall(r'^\s*fail ([a-z][a-z-]+) "', (root / "scripts" / "run_scan.sh").read_text(), re.M))
+    reasons = set()
+    for script in ("run_scan.sh", "run_restore.sh", "scan_common.sh"):
+        reasons |= set(re.findall(r'^\s*fail ([a-z][a-z-]+) "', (root / "scripts" / script).read_text(), re.M))
+    # The confinement codes moved to scan_common.sh; make sure the scan
+    # is still picking them up.
+    assert "project-base-dir-outside-workspace" in reasons
     source = (root / "scripts" / "baseline_fallback.py").read_text()
     comment = source[source.index("# Reason codes from run_scan.sh") : source.index("BUILD_FAILURE_REASONS = ")]
     unclassified = sorted(r for r in reasons - BUILD_FAILURE_REASONS if r not in comment)
