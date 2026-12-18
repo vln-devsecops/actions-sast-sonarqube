@@ -167,7 +167,36 @@ inputs:
       action's), so a private-feed restore fails loudly there rather than
       scanning nothing. A maintainer-triggered workflow_dispatch scan DOES
       get secrets, so there this credential is handed to the fork's code;
-      see the README's trust note.
+      see the README's trust note. To keep it out of build-command, set
+      restore-command.
+    required: false
+    default: ""
+  restore-command:
+    description: >-
+      Optional, scanner-mode "dotnet" only (rejected otherwise). A shell
+      command that restores the packages build-command needs, e.g.
+      "dotnet restore MySolution.sln". Set it when nuget-auth-token is
+      set: it then runs in its own step BEFORE the scan, with
+      NUGET_AUTH_TOKEN, and the scan step - build-command, `begin`, `end` -
+      gets no credential at all. Pass a build-command that does not
+      restore again, e.g. "dotnet build --no-restore MySolution.sln". Run
+      with `bash -c` from project-base-dir (confined the same way as the
+      scan), with MSBuild node reuse disabled; dotnet build servers are
+      shut down afterwards, and the step fails (restore-left-processes)
+      if anything it started is still running with the credential. It
+      narrows the exposure, it is not a sandbox: restore still evaluates
+      the repository's own MSBuild files (Directory.Build.props/targets,
+      targets hooked into restore, MSBuild project SDKs), so on a pull
+      request the PR's code can still read the credential during
+      restore. What it does keep away from the credential is everything
+      that only runs at build time - NuGet package build tasks and
+      targets, analyzers, source generators, the compiler, anything else
+      build-command runs - and the scan step's processes. Must not write
+      the credential to disk (e.g. `dotnet nuget add source --password`
+      writes it to a NuGet.config the build can read); reference
+      %NUGET_AUTH_TOKEN% from NuGet.config instead. Empty by default:
+      NUGET_AUTH_TOKEN goes to the scan step and build-command restores,
+      unchanged.
     required: false
     default: ""
 
@@ -197,15 +226,20 @@ outputs:
       Empty on success. When the scan step fails, a fixed reason code naming
       why (see scripts/run_scan.sh's `fail` calls). Input and setup:
       invalid-scanner-mode, build-command-required,
-      build-command-not-allowed, project-base-dir-missing,
+      build-command-not-allowed, restore-command-required,
+      restore-command-not-allowed, project-base-dir-missing,
       workspace-inaccessible, project-base-dir-outside-workspace (resolves
       outside GITHUB_WORKSPACE), checkout-root-inaccessible (checkout-root
       is set but not an accessible directory), project-base-dir-outside-checkout
       (checkout-root is set and project-base-dir resolves outside it - see
       the checkout-root input), invalid-sast-config (a .sastrc,
       .sastignore or sonar-project.properties rejected - before the scan,
-      or when detection re-reads them after it). dotnet mode:
-      scanner-install-failed, begin-failed, build-command-failed,
+      or when detection re-reads them after it). restore-command step
+      (dotnet mode): restore-command-failed, restore-left-processes
+      (processes it started were still running with the credential;
+      killed). dotnet mode: nuget-auth-token-in-build (restore-command
+      is set but the token reached the scan step anyway - a wiring
+      error), scanner-install-failed, begin-failed, build-command-failed,
       end-failed, no-analyzable-projects, check-failed, project-not-built,
       project-not-analyzed. cli mode: scanner-failed,
       sonarqube-lookup-failed (the "docker compose ps" lookup for the
@@ -222,7 +256,7 @@ outputs:
       docs/design.md. Either mode: no-report-task, ce-task-failed,
       ce-task-timeout. Also written to the job summary. Lets a caller tell
       an intended block from a setup error.
-    value: ${{ steps.scan.outputs.failure-reason }}
+    value: ${{ steps.restore.outputs.failure-reason || steps.scan.outputs.failure-reason }}
 
 runs:
   using: composite
@@ -246,6 +280,22 @@ runs:
       with:
         dotnet-version: ${{ inputs.dotnet-version }}
 
+    # Only with restore-command set: restores with the NuGet credential in
+    # a step of its own, so the scan step below - build-command, begin,
+    # end - runs without it (#82). See scripts/run_restore.sh.
+    - name: Restore dependencies
+      id: restore
+      if: inputs.scanner-mode == 'dotnet' && inputs.restore-command != ''
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PROJECT_BASE_DIR: ${{ inputs.project-base-dir }}
+        CHECKOUT_ROOT: ${{ inputs.checkout-root }}
+        # Passed via env only, like build-command - never into `run:`.
+        RESTORE_COMMAND: ${{ inputs.restore-command }}
+        NUGET_AUTH_TOKEN: ${{ inputs.nuget-auth-token }}
+      run: "$ACTION_PATH/scripts/run_restore.sh"
+
     - name: Run SonarQube scan
       id: scan
       shell: bash
@@ -266,13 +316,18 @@ runs:
         # (script injection); run_scan.sh hands it to `bash -c` as-is.
         BUILD_COMMAND: ${{ inputs.build-command }}
         IMPORT_ROSLYN_ISSUES: ${{ inputs.import-roslyn-issues }}
-        # Inherited by build-command's own subshell (run_scan.sh does NOT
-        # `env -u` it, unlike SONAR_TOKEN) and so readable by everything
-        # the build runs - see the input's description. run_scan.sh removes
-        # it from the scanner install and begin/end, which don't need it;
-        # the fetch/report steps below have their own `env:` and don't
-        # inherit this one's.
-        NUGET_AUTH_TOKEN: ${{ inputs.nuget-auth-token }}
+        # Without restore-command: inherited by build-command's own
+        # subshell (run_scan.sh does NOT `env -u` it, unlike SONAR_TOKEN)
+        # and so readable by everything the build runs - see the input's
+        # description. run_scan.sh removes it from the scanner install and
+        # begin/end, which don't need it; the fetch/report steps below
+        # have their own `env:` and don't inherit this one's. With
+        # restore-command: empty - the restore step above already used
+        # it, and build-command must not get it.
+        NUGET_AUTH_TOKEN: ${{ inputs.restore-command == '' && inputs.nuget-auth-token || '' }}
+        # Checked by run_scan.sh: rejected in cli mode, and in dotnet mode
+        # NUGET_AUTH_TOKEN must then be empty here.
+        RESTORE_COMMAND: ${{ inputs.restore-command }}
       run: "$ACTION_PATH/scripts/run_scan.sh"
 
     - name: Fetch and normalize findings

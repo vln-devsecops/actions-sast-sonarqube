@@ -22,7 +22,7 @@ condition, mirroring resolve_pr_context.py's decide().
 import argparse
 import sys
 
-# Reason codes from run_scan.sh / check_dotnet_projects.py that mean "the
+# Reason codes from run_scan.sh / run_restore.sh / check_dotnet_projects.py that mean "the
 # build did not produce an analyzable result", not "something around the
 # build broke". Deliberately NOT included: begin-failed (the scanner
 # couldn't even start - usually a reachability/config problem, not the
@@ -50,10 +50,18 @@ import sys
 # of - a stopped/restarting container, one on other than exactly one
 # docker network, or more than one matching container - evidence the
 # lookup or the stack itself is broken, nothing to do with whether the
-# target branch's own code builds).
+# target branch's own code builds). And from the restore-command step
+# (run_restore.sh): restore-command-required, restore-command-not-allowed
+# and nuget-auth-token-in-build (configuration/wiring errors), and
+# restore-left-processes (a security control fired - the restore left
+# processes holding the NuGet credential; never something to paper over
+# with an empty baseline). restore-command-failed IS included: the target
+# branch's own dependencies didn't restore, the same "the base doesn't
+# build" case as build-command-failed when build-command restores itself.
 BUILD_FAILURE_REASONS = frozenset(
     {
         "build-command-failed",
+        "restore-command-failed",
         "no-analyzable-projects",
         "project-not-built",
         "project-not-analyzed",
