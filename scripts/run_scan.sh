@@ -37,6 +37,11 @@
 #                IMPORT_ROSLYN_ISSUES (dotnet only; anything but "true" passes
 #                sonar.cs.roslyn.ignoreIssues=true, so only Sonar's own C#
 #                rules are reported)
+#                RESTORE_COMMAND (dotnet only, rejected otherwise; the
+#                caller's restore-command. Only checked here - it already
+#                ran in action.yml's earlier "Restore dependencies" step,
+#                scripts/run_restore.sh. When set, NUGET_AUTH_TOKEN must
+#                be empty in this step, or the scan fails before the build),
 #                NUGET_AUTH_TOKEN (dotnet only; optional - a private NuGet
 #                feed credential build-command needs to restore. Reaches
 #                build-command's subshell by plain inheritance - and so
@@ -61,35 +66,13 @@ SCAN_TIMEOUT_SECONDS="${SCAN_TIMEOUT_SECONDS:-600}"
 POLL_INTERVAL_SECONDS=5
 SCANNER_MODE="${SCANNER_MODE:-cli}"
 BUILD_COMMAND="${BUILD_COMMAND:-}"
+RESTORE_COMMAND="${RESTORE_COMMAND:-}"
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# fail <reason-code> <message>: print the message, record the reason code
-# as the `failure-reason` step output (and in the job summary), exit 1.
-# The code is a fixed token chosen by this script, never caller text, so
-# callers - ci.yml's bad cases in particular - can assert *why* the scan
-# failed, not just that it did.
-fail() {
-  local reason="$1" message="$2"
-  echo "$message" >&2
-  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-    echo "failure-reason=${reason}" >> "$GITHUB_OUTPUT"
-  fi
-  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-    echo "### SonarQube scan failed: \`${reason}\`" >> "$GITHUB_STEP_SUMMARY"
-  fi
-  exit 1
-}
-
-# _dir_is_under <dir> <root>: both already physically resolved (pwd -P) -
-# true when <dir> equals <root> or is a descendant of it. A root of "/"
-# is a special case: "$root/*" would otherwise expand to the glob "//*",
-# which (being two leading slashes, not one) matches no normal absolute
-# path - so every directory would be wrongly reported as outside a "/"
-# root, when everything is in fact under it.
-_dir_is_under() {
-  local dir="$1" root="$2"
-  [[ "$root" == "/" || "$dir" == "$root" || "$dir" == "$root"/* ]]
-}
+# fail(), _dir_is_under() and confine_project_base_dir() - shared with
+# run_restore.sh, which confines PROJECT_BASE_DIR the same way.
+# shellcheck source=scan_common.sh
+source "${SCRIPTS_DIR}/scan_common.sh"
 
 case "$SCANNER_MODE" in
   cli)
@@ -98,10 +81,23 @@ case "$SCANNER_MODE" in
     if [[ -n "$BUILD_COMMAND" ]]; then
       fail build-command-not-allowed "build-command is only used with scanner-mode: dotnet (scanner-mode is cli)."
     fi
+    # Same for restore-command: action.yml's restore step only runs in
+    # dotnet mode, so in cli mode it was silently skipped.
+    if [[ -n "$RESTORE_COMMAND" ]]; then
+      fail restore-command-not-allowed "restore-command is only used with scanner-mode: dotnet (scanner-mode is cli)."
+    fi
     ;;
   dotnet)
     if [[ -z "$BUILD_COMMAND" ]]; then
       fail build-command-required "build-command is required when scanner-mode is dotnet."
+    fi
+    # With restore-command set, the restore already ran in its own step
+    # (run_restore.sh) and action.yml gives this step an empty
+    # NUGET_AUTH_TOKEN - the whole point is that build-command, begin and
+    # end never see it. If it is here anyway, the wiring regressed: fail
+    # before anything runs rather than hand it to the build.
+    if [[ -n "$RESTORE_COMMAND" && -n "${NUGET_AUTH_TOKEN:-}" ]]; then
+      fail nuget-auth-token-in-build "restore-command is set, but NUGET_AUTH_TOKEN reached the scan step (and so would reach build-command). Not running the build."
     fi
     ;;
   *)
@@ -109,58 +105,7 @@ case "$SCANNER_MODE" in
     ;;
 esac
 
-if [[ ! -d "$PROJECT_BASE_DIR" ]]; then
-  fail project-base-dir-missing "PROJECT_BASE_DIR '${PROJECT_BASE_DIR}' does not exist or is not a directory."
-fi
-# Resolve to the physical path (pwd -P), so what gets bind-mounted below is
-# exactly the directory that was checked, not a symbolic link to it.
-ABS_PROJECT_BASE_DIR="$(cd "$PROJECT_BASE_DIR" && pwd -P)"
-
-# Confine PROJECT_BASE_DIR, resolved physically the same way (pwd -P), so
-# a checked-out symlink that resolves somewhere this job doesn't mean to
-# scan is refused rather than silently mounted and scanned. Two checks,
-# both applied when their input is set - CHECKOUT_ROOT narrows the
-# boundary, it does not replace GITHUB_WORKSPACE's:
-#
-#   GITHUB_WORKSPACE (today's behaviour, unchanged for every caller):
-#   PROJECT_BASE_DIR must resolve inside the whole job workspace. Outside
-#   Actions (e.g. a manual local run), with GITHUB_WORKSPACE unset, there
-#   is no workspace to confine to, so this check is skipped.
-#
-#   CHECKOUT_ROOT (optional, unset for a direct action user by default):
-#   an additional, narrower boundary - set by a caller whose own checkout
-#   isn't the only thing under GITHUB_WORKSPACE (the reusable workflows
-#   check the caller's own code out into ./src, with this action's own
-#   source and the fallback baseline checkout as further siblings - see
-#   .github/workflows/sonar-pr.yml and sonar-baseline.yml). A symbolic
-#   link inside the caller's checkout that resolves to another directory
-#   in the same workspace (this action's source or the baseline checkout)
-#   would pass a workspace-wide check; CHECKOUT_ROOT, set to the caller's
-#   own checkout root (./src for the PR head and baseline scans,
-#   ./.baseline-checkout for the fallback baseline scan), catches that.
-#   Since it only narrows the boundary, a CHECKOUT_ROOT that itself
-#   resolves outside GITHUB_WORKSPACE (e.g. via a symlink, or a relative
-#   path like "..") still leaves the workspace check in force.
-#
-# Either way this runs before the cli/dotnet split, so both scanner modes
-# (and dotnet mode's build-command, which runs from this directory) are
-# confined the same way.
-if [[ -n "${GITHUB_WORKSPACE:-}" ]]; then
-  if ! ABS_WORKSPACE="$(cd "$GITHUB_WORKSPACE" && pwd -P)"; then
-    fail workspace-inaccessible "GITHUB_WORKSPACE '${GITHUB_WORKSPACE}' is not an accessible directory."
-  fi
-  if ! _dir_is_under "$ABS_PROJECT_BASE_DIR" "$ABS_WORKSPACE"; then
-    fail project-base-dir-outside-workspace "PROJECT_BASE_DIR '${PROJECT_BASE_DIR}' resolves to '${ABS_PROJECT_BASE_DIR}', outside GITHUB_WORKSPACE '${ABS_WORKSPACE}'."
-  fi
-fi
-if [[ -n "${CHECKOUT_ROOT:-}" ]]; then
-  if ! ABS_CHECKOUT_ROOT="$(cd "$CHECKOUT_ROOT" && pwd -P)"; then
-    fail checkout-root-inaccessible "CHECKOUT_ROOT '${CHECKOUT_ROOT}' is not an accessible directory."
-  fi
-  if ! _dir_is_under "$ABS_PROJECT_BASE_DIR" "$ABS_CHECKOUT_ROOT"; then
-    fail project-base-dir-outside-checkout "PROJECT_BASE_DIR '${PROJECT_BASE_DIR}' resolves to '${ABS_PROJECT_BASE_DIR}', outside CHECKOUT_ROOT '${ABS_CHECKOUT_ROOT}'."
-  fi
-fi
+confine_project_base_dir
 
 # The scanner image runs as a baked-in non-root user (uid 1000) by default,
 # and its home directory (/opt/sonar-scanner/.sonar, where it caches
