@@ -1,0 +1,9 @@
+# Copy to .env and adjust (`source ./bootstrap` offers to do this for you).
+# Everything here is optional: the defaults are what the unit tests use.
+
+# Where scripts/wait_for_sonarqube.sh looks for a local SonarQube, and how
+# long it waits for it to report UP, when you run the end-to-end stack by hand
+# (see docs/test-procedure.md). The reusable workflows set their own timeout
+# through the `sonar-wait-timeout-seconds` input instead.
+# SONAR_HOST_URL=http://localhost:9000
+# SONAR_WAIT_TIMEOUT_SECONDS=300

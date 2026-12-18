@@ -7,3 +7,5 @@ coverage.xml
 .sonarqube/
 fixtures-dotnet/**/bin/
 fixtures-dotnet/**/obj/
+.venv/
+.env

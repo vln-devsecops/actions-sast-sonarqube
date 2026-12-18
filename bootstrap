@@ -1,0 +1,352 @@
+#!/usr/bin/env bash
+# Source from repo root: source ./bootstrap
+#
+# Sets this repo up for development, per the org's repo-bootstrap-standard:
+# validates the tooling, loads .env (creating it from dot-env if missing),
+# creates and ACTIVATES .venv, installs requirements-dev.txt (pytest,
+# pytest-cov, shellcheck) and verifies the tools run. Sourced, it leaves your
+# shell ready to use: .env loaded, .venv active, TMPDIR usable.
+#
+# Automation and LLM agents can run it as a script instead (./bootstrap): that
+# does the same setup but can't change the parent shell, so it says so, and
+# the venv's tools are then used by path (.venv/bin/python -m pytest) or via
+# --run-tests.
+#
+# Usage: source ./bootstrap [options]     (or: ./bootstrap [options])
+#   --check          Report what is installed and what is missing; change
+#                    nothing (no .env, no venv). Returns 1 if a required tool
+#                    is missing.
+#   --system         Install missing system packages with apt-get without
+#                    asking (Debian/Ubuntu; uses sudo unless already root).
+#                    Without it, an interactive run offers to, and a
+#                    non-interactive one reports the command to run.
+#   --venv-dir DIR   Where to create the virtualenv (default: ./.venv).
+#   --no-install     Create the virtualenv but skip pip and verification
+#                    (for offline use).
+#   --run-tests      After bootstrapping, run the unit tests and shellcheck.
+#   -h, --help       Show this help.
+#
+# The unit tests fake `docker`, `curl` and `dotnet` with scripts written into
+# pytest's temp directory. If that directory is on a `noexec` mount (a
+# hardened /tmp), the fixtures fail on purpose rather than silently run the
+# real docker. Sourced, this exports TMPDIR pointing at an exec-able directory
+# under ~/.cache, so a plain `pytest tests/` works afterwards; run as a script
+# it can only print that TMPDIR (and --run-tests uses it for the tests it
+# runs). It does not remount /tmp: a noexec /tmp is usually deliberate
+# hardening, and the tests only need a different TMPDIR. Mount options are
+# read from $BOOTSTRAP_MOUNTS_FILE (default /proc/mounts).
+#
+# Sourced, it returns instead of exiting, changes no shell options, and
+# unsets its _bootstrap_* helper functions when done. It is named, placed and
+# structured per guidance/standards/repo-bootstrap-standard.md (no
+# Bootstrap.ps1: this repo isn't used on Windows).
+# --- end of usage ---
+
+_bootstrap_usage() {
+  sed -n '2,/^# --- end of usage ---$/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
+}
+
+_bootstrap_report() { printf '  %-8s %s\n' "$1" "$2"; }
+
+_bootstrap_prompt_yes_no() {
+  local prompt="$1"
+  local answer
+  read -r -p "${prompt} [y/N]: " answer || return 1
+  [[ "${answer}" =~ ^[Yy]$ ]]
+}
+
+# The _bootstrap_* helpers below read and update variables that
+# _bootstrap_main declares `local`: bash's dynamic scoping makes them visible
+# to everything _bootstrap_main calls.
+
+_bootstrap_require_tool() {
+  local tool="$1" apt_package="$2"
+  if command -v "$tool" > /dev/null 2>&1; then
+    _bootstrap_report ok "$tool"
+  else
+    _bootstrap_report MISSING "$tool"
+    missing_required+=("$tool")
+    apt_packages+=("$apt_package")
+  fi
+}
+
+_bootstrap_check_python() {
+  if ! command -v python3 > /dev/null 2>&1; then
+    _bootstrap_report MISSING "python3"
+    missing_required+=("python3")
+    apt_packages+=("python3" "python3-venv")
+    return 0
+  fi
+  if ! python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"; then
+    _bootstrap_report MISSING "python3 >= 3.10 (found $(python3 -V 2>&1))"
+    missing_required+=("python3 >= 3.10")
+    return 0
+  fi
+  # Debian/Ubuntu ship venv/ensurepip in a separate package.
+  if ! python3 -c "import venv, ensurepip" > /dev/null 2>&1; then
+    _bootstrap_report MISSING "python3 venv module (python3-venv)"
+    missing_required+=("python3-venv")
+    apt_packages+=("python3-venv")
+    return 0
+  fi
+  _bootstrap_report ok "python3 ($(python3 -V 2>&1))"
+}
+
+_bootstrap_check_system() {
+  missing_required=()
+  apt_packages=()
+  echo "System prerequisites:"
+  _bootstrap_check_python
+  _bootstrap_require_tool git git
+  _bootstrap_require_tool curl curl
+  _bootstrap_require_tool jq jq
+  if command -v docker > /dev/null 2>&1; then
+    _bootstrap_report ok "docker"
+  else
+    _bootstrap_report warning "docker (optional: only the end-to-end run in docs/test-procedure.md needs it)"
+  fi
+}
+
+_bootstrap_install_system_packages() {
+  if ! command -v apt-get > /dev/null 2>&1; then
+    echo "apt-get not found: install ${missing_required[*]} with your package manager." >&2
+    return 1
+  fi
+  local sudo_cmd=()
+  if [[ "$(id -u)" -ne 0 ]]; then
+    sudo_cmd=(sudo)
+  fi
+  echo "Installing: ${apt_packages[*]}"
+  "${sudo_cmd[@]}" apt-get update -qq || return 1
+  "${sudo_cmd[@]}" apt-get install -y -qq "${apt_packages[@]}" || return 1
+}
+
+# Show what is missing; install it if asked to (--system) or if a person at a
+# terminal says yes. Returns 0 only if nothing required is missing afterwards.
+_bootstrap_resolve_missing_tools() {
+  ((${#missing_required[@]} > 0)) || return 0
+  echo
+  echo "Missing required tooling: ${missing_required[*]}"
+  if ((check_only)); then
+    echo "Run: source ./bootstrap --system   (or: sudo apt-get install -y ${apt_packages[*]:-<package>})"
+    return 1
+  fi
+  if ((install_system)) \
+    || { [[ -t 0 && -n "${apt_packages[*]:-}" ]] && command -v apt-get > /dev/null 2>&1 \
+      && _bootstrap_prompt_yes_no "Install ${apt_packages[*]} with apt-get now?"; }; then
+    _bootstrap_install_system_packages || return 1
+    _bootstrap_check_system
+    ((${#missing_required[@]} == 0)) && return 0
+  fi
+  echo "Install them (re-run with --system for apt-get, or: sudo apt-get install -y ${apt_packages[*]:-<package>}), then source ./bootstrap again." >&2
+  return 1
+}
+
+# .env handling per the standard: load it; if missing, create it from the
+# dot-env template (asking first when a person is at a terminal). Everything
+# in this repo's dot-env is optional, so creating it doesn't stop the run.
+# Variables are exported (set -a) so the scripts the tests and you run see them.
+_bootstrap_load_env() {
+  if [[ ! -f "${repo_root}/.env" ]]; then
+    if [[ ! -f "${repo_root}/dot-env" ]]; then
+      echo "Missing dot-env template in repository root." >&2
+      return 1
+    fi
+    if [[ -t 0 ]]; then
+      if ! _bootstrap_prompt_yes_no ".env is missing. Create it from dot-env now?"; then
+        echo "Cannot continue without .env." >&2
+        return 1
+      fi
+    fi
+    cp "${repo_root}/dot-env" "${repo_root}/.env" || return 1
+    echo "Created .env from dot-env (every setting in it is optional)."
+  fi
+  local had_allexport=0
+  [[ "$-" == *a* ]] && had_allexport=1
+  set -a
+  # shellcheck source=/dev/null
+  source "${repo_root}/.env"
+  ((had_allexport)) || set +a
+  return 0
+}
+
+# True if the mount holding the given directory is noexec. The longest
+# matching mount point wins, so /var/tmp can be exec-able under a noexec /var.
+_bootstrap_dir_is_noexec() {
+  local dir="$1"
+  local mounts_file="${BOOTSTRAP_MOUNTS_FILE:-/proc/mounts}"
+  local best_len=-1 best_opts="" mnt opts
+  [[ -r "$mounts_file" ]] || return 1
+  while read -r _ mnt _ opts _; do
+    if [[ "$mnt" == "/" || "$dir" == "$mnt" || "$dir" == "$mnt"/* ]]; then
+      if ((${#mnt} > best_len)); then
+        best_len=${#mnt}
+        best_opts="$opts"
+      fi
+    fi
+  done < "$mounts_file"
+  [[ ",${best_opts}," == *,noexec,* ]]
+}
+
+# Handle a noexec TMPDIR. Sourced (and not --check), point TMPDIR at an
+# exec-able directory in the caller's shell; otherwise just say what to do.
+# Returns 0 if TMPDIR was noexec (whether or not it was fixed), 1 if fine.
+_bootstrap_handle_tmpdir() {
+  _bootstrap_dir_is_noexec "${TMPDIR:-/tmp}" || return 1
+  echo
+  if ((sourced && !check_only)); then
+    if _bootstrap_dir_is_noexec "$exec_tmpdir"; then
+      echo "Temp directory ${TMPDIR:-/tmp} is mounted noexec, and so is ${exec_tmpdir}." >&2
+      echo "Point TMPDIR at a directory on an exec-able mount." >&2
+      return 0
+    fi
+    mkdir -p "$exec_tmpdir" && chmod 700 "$exec_tmpdir" || return 0
+    export TMPDIR="$exec_tmpdir"
+    echo "Temp directory was mounted noexec; TMPDIR is now ${exec_tmpdir} in this shell"
+    echo "(the run_scan tests need to execute the fake binaries they write there)."
+  else
+    echo "Temp directory ${TMPDIR:-/tmp} is mounted noexec. The run_scan tests write fake"
+    echo "binaries there and must execute them, so run the tests with an exec-able one:"
+    echo "  export TMPDIR=${exec_tmpdir}"
+    echo "(sourcing ./bootstrap instead of running it sets this in your shell for you)"
+  fi
+  return 0
+}
+
+_bootstrap_main() {
+  local sourced="$1"
+  shift
+  local self_dir="${BASH_SOURCE[0]%/*}"
+  [[ "${BASH_SOURCE[0]}" == */* ]] || self_dir="."
+  local repo_root venv_dir exec_tmpdir
+  repo_root="$(cd "${self_dir}" && pwd)" || return 1
+  venv_dir="${repo_root}/.venv"
+  exec_tmpdir="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/actions-sast-sonarqube-tmp"
+  local check_only=0 install_system=0 skip_pip=0 run_tests=0
+  local -a missing_required=() apt_packages=()
+
+  while (($# > 0)); do
+    case "$1" in
+      --check) check_only=1 ;;
+      --system) install_system=1 ;;
+      --venv-dir)
+        if (($# < 2)); then
+          echo "--venv-dir needs a directory" >&2
+          return 2
+        fi
+        venv_dir="$2"
+        shift
+        ;;
+      --no-install) skip_pip=1 ;;
+      --run-tests) run_tests=1 ;;
+      -h | --help)
+        _bootstrap_usage
+        return 0
+        ;;
+      *)
+        echo "unknown option: $1 (see --help)" >&2
+        return 2
+        ;;
+    esac
+    shift
+  done
+
+  # Tooling first, before any repo setup.
+  _bootstrap_check_system
+  _bootstrap_resolve_missing_tools || {
+    ((check_only)) && _bootstrap_handle_tmpdir
+    return 1
+  }
+
+  if ((check_only)); then
+    _bootstrap_handle_tmpdir || true
+    echo
+    echo "All required tools are present."
+    return 0
+  fi
+
+  _bootstrap_load_env || return 1
+
+  echo
+  echo "Virtualenv: ${venv_dir}"
+  if [[ -x "${venv_dir}/bin/python" ]]; then
+    echo "  exists, reusing"
+  else
+    python3 -m venv "${venv_dir}" || return 1
+    echo "  created"
+  fi
+  if ((sourced)); then
+    # shellcheck source=/dev/null
+    source "${venv_dir}/bin/activate" || return 1
+    echo "  activated in this shell"
+  fi
+
+  if ((skip_pip)); then
+    echo "  --no-install: skipping pip and verification"
+  else
+    echo "Installing requirements-dev.txt..."
+    "${venv_dir}/bin/python" -m pip install --quiet --upgrade pip || return 1
+    "${venv_dir}/bin/python" -m pip install --quiet -r "${repo_root}/requirements-dev.txt" || return 1
+
+    echo "Verifying:"
+    "${venv_dir}/bin/python" -m pytest --version 2>&1 | sed 's/^/  /'
+    "${venv_dir}/bin/shellcheck" --version | sed -n '1,2p' | sed 's/^/  /'
+  fi
+
+  local tmp_was_noexec=0
+  if _bootstrap_handle_tmpdir; then
+    tmp_was_noexec=1
+  fi
+
+  if ((run_tests)); then
+    if ((skip_pip)); then
+      echo "--run-tests needs the dev requirements; drop --no-install." >&2
+      return 2
+    fi
+    echo
+    echo "Running the unit tests and shellcheck..."
+    # A subshell, so the TMPDIR it may need doesn't leak into the caller's.
+    (
+      if ((tmp_was_noexec)); then
+        mkdir -p "${exec_tmpdir}" && export TMPDIR="${exec_tmpdir}"
+      fi
+      cd "${repo_root}" || exit 1
+      "${venv_dir}/bin/python" -m pytest tests/ -q && "${venv_dir}/bin/shellcheck" bootstrap scripts/*.sh
+    ) || return 1
+    echo "OK"
+  elif ((sourced)); then
+    echo
+    echo "Bootstrap complete for this repo. This shell is ready:"
+    echo "  pytest tests/ -v && shellcheck bootstrap scripts/*.sh"
+  else
+    echo
+    echo "Bootstrap complete. Run as a script, this can't change your shell: to activate"
+    echo ".venv and load .env there, source it (source ./bootstrap). Or use the venv by path:"
+    echo "  ${venv_dir}/bin/python -m pytest tests/ -v && ${venv_dir}/bin/shellcheck bootstrap scripts/*.sh"
+  fi
+}
+
+# Sourced, this runs in the caller's shell, so it must not leave anything
+# behind: unset every helper (and this function itself), keeping the result
+# code in a local that dies with the function.
+_bootstrap_cleanup() {
+  local rc="$1"
+  unset -f _bootstrap_usage _bootstrap_report _bootstrap_prompt_yes_no _bootstrap_require_tool \
+    _bootstrap_check_python _bootstrap_check_system _bootstrap_install_system_packages \
+    _bootstrap_resolve_missing_tools _bootstrap_load_env _bootstrap_dir_is_noexec \
+    _bootstrap_handle_tmpdir _bootstrap_main _bootstrap_cleanup
+  return "$rc"
+}
+
+# Entry point. Sourced: no shell-wide options (an errexit would close the
+# caller's terminal on the first failing command) and report through the
+# return code. Run: strict mode, and exit with the code.
+if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
+  _bootstrap_main 1 "$@"
+  _bootstrap_cleanup $?
+  return $?
+else
+  set -euo pipefail
+  _bootstrap_main 0 "$@"
+  exit $?
+fi

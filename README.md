@@ -769,10 +769,25 @@ mode - see above.)
 
 ## Testing
 
+**As a person**, from the repo root:
+
 ```sh
-pip install -r requirements-dev.txt
+source ./bootstrap    # loads .env, creates and activates .venv, installs requirements-dev.txt, fixes a noexec TMPDIR
 pytest tests/ -v
 ```
+
+**As automation or an LLM agent**, run it instead of sourcing it (a script
+can't change its parent shell, so it does the same setup and then you use the
+venv by path):
+
+```sh
+./bootstrap --run-tests                  # bootstrap, then run the unit tests and shellcheck
+./bootstrap && .venv/bin/python -m pytest tests/ -q
+./bootstrap --check                      # report only; changes nothing
+```
+
+`./bootstrap --help` lists the options. It follows the org's
+[repo bootstrap standard](https://github.com/vln-devsecops/guidance/blob/main/standards/repo-bootstrap-standard.md).
 
 See [`docs/test-procedure.md`](docs/test-procedure.md) for everything else:
 a full local end-to-end run, and how to deliberately exercise each
