@@ -197,7 +197,7 @@ action to use it instead of the CLI. Inputs:
 | `build-command` | `""` | Required with `dotnet`, rejected with `cli`. Builds the code, e.g. `dotnet build MySolution.sln`. Runs with `bash -c` from `project-base-dir`, between `begin` and `end`. `SONAR_TOKEN` is removed from its environment, but the build can still read the token (see the trust note). |
 | `dotnet-version` | `10.0.x` | Passed to `actions/setup-dotnet`, which runs only in `dotnet` mode. |
 | `import-roslyn-issues` | `"false"` | `"true"` also imports the project's own Roslyn analyzer issues (StyleCop, CA*, compiler warnings). By default only Sonar's own C# rules are reported (`sonar.cs.roslyn.ignoreIssues=true`). |
-| `nuget-auth-token` | `""` | Optional. A credential for a private NuGet feed `build-command` needs to restore from. Exposed as `NUGET_AUTH_TOKEN` to the "Run SonarQube scan" step (and so to `build-command`) only - never to `begin`/`end` or the fetch/report steps after it. On `sonar-pr.yml`/`sonar-baseline.yml` this is a `secrets:` input, not a plain `with:` one (see below). |
+| `nuget-auth-token` | `""` | Optional. A credential for a private NuGet feed `build-command` needs to restore from. Exposed as `NUGET_AUTH_TOKEN` to the "Run SonarQube scan" step - never to the fetch/report steps after it, and removed from the scanner install, `begin` and `end` - so **everything `build-command` runs can read it** (see the trust note below). Use only a narrowly scoped, short-lived, read-only feed credential, never a signing key or a token-minting key. On `sonar-pr.yml`/`sonar-baseline.yml` this is a `secrets:` input, not a plain `with:` one (see below). |
 
 On the reusable workflows, `timeout-minutes` (default `30`, unchanged) may
 need raising in `dotnet` mode: the PR workflow's fallback path is a second
@@ -329,7 +329,14 @@ build code can, for example, mark its own issues resolved on the
 ephemeral server. The build also runs with write access to the whole
 workspace, so it can modify this action's own scripts (`.sast-sonarqube`)
 that later steps in the same job run; that is covered by the same trust
-model, under which fork PRs need a maintainer dispatch. So `dotnet` mode can't defend the gate against an
+model, under which fork PRs need a maintainer dispatch. The same goes
+for `nuget-auth-token`: it is in `build-command`'s environment on purpose
+(the build has to restore with it), so build code - the repository's own
+MSBuild files and scripts, NuGet package build tasks, analyzers, source
+generators - can read it and send it anywhere the runner can reach. Removing
+it from a child process's environment would not help, for the same
+`/proc/$PPID/environ` reason as the Sonar token. Unlike the Sonar token, it
+outlives the job, so treat it as handed to the code under scan. So `dotnet` mode can't defend the gate against an
 untrusted author within one job:
 
 - Run it automatically only for PRs from branches in the same repository
@@ -340,6 +347,10 @@ untrusted author within one job:
   it's not left to the caller.
 - On self-hosted runners, the caller's fork-PR guard on `runner-type`
   matters even more, because the PR's build runs on your machine.
+- Give `nuget-auth-token` only a narrowly scoped, short-lived, read-only
+  feed credential (for example a read-only package token), never a signing
+  key, a key that can mint tokens, or anything with write access. A
+  maintainer-dispatched scan of a fork PR hands it to the fork's code.
 - Check out with `persist-credentials: false`, so the build can't read a
   `GITHUB_TOKEN` from `.git/config`.
 - Both reusable workflows check the caller's code out into `src`, with
@@ -483,14 +494,18 @@ one, since it's a secret:
       # or: secrets: inherit
 ```
 
+Whatever you put in this secret, the build can read (see the trust note
+above): use a narrowly scoped, short-lived, read-only feed credential.
+
 A `pull_request` from a fork gets no secrets at all except a read-only
 `GITHUB_TOKEN` (GitHub's own behavior, not this action's) - moot for the
 automatic case here, since the fork-PR gate above blocks it before any
-build runs, but still true for a maintainer-dispatched scan of a fork PR
-whose `build-command` restores from a private feed: wire the secret through
-the SAME way regardless, and a missing one just means that restore fails
-loudly (the action already fails the job on any `build-command` failure)
-rather than silently scanning nothing.
+build runs. A maintainer-dispatched (`workflow_dispatch`) scan of a fork PR
+is different: it runs in your repository's context, so if you wire the
+secret through, the fork's `build-command` gets it. If the secret is not
+wired through, a private-feed restore fails loudly (the action already
+fails the job on any `build-command` failure) rather than silently scanning
+nothing.
 
 #### Reusable-workflow event context
 

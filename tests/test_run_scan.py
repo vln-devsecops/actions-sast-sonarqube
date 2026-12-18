@@ -586,12 +586,11 @@ def test_dotnet_build_command_inherits_nuget_auth_token_when_set(harness):
 
 
 def test_dotnet_nuget_auth_token_does_not_reach_install_or_begin_or_end(harness):
-    """NUGET_AUTH_TOKEN is scoped to build-command only (action.yml's own
-    description promises "build only") - the dotnet-sonarscanner tool
-    install and the begin/end scanner invocations don't restore anything
-    and have no use for it, so it must be `env -u`'d from all three, not
-    just left to flow through by inheritance the way it does for
-    build-command above."""
+    """NUGET_AUTH_TOKEN is only for build-command's restore - the
+    dotnet-sonarscanner tool install and the begin/end scanner invocations
+    don't restore anything and have no use for it, so it must be `env -u`'d
+    from all three, not just left to flow through by inheritance the way it
+    does for build-command above."""
     result = _dotnet(harness, NUGET_AUTH_TOKEN="nuget-secret-token")
     assert result.returncode == 0, result.stderr
     for name in ("dotnet-tool.env", "scanner-begin.env", "scanner-end.env"):

@@ -39,13 +39,14 @@
 #                rules are reported)
 #                NUGET_AUTH_TOKEN (dotnet only; optional - a private NuGet
 #                feed credential build-command needs to restore. Reaches
-#                build-command's subshell by plain inheritance, but IS
-#                `env -u`'d from the dotnet tool install and the begin/end
-#                scanner invocations - none of those restore anything, so
-#                the credential has no use there, same "scoped to build
-#                only" promise action.yml's nuget-auth-token input makes;
-#                action.yml also keeps it out of the fetch/report steps
-#                after this one)
+#                build-command's subshell by plain inheritance - and so
+#                everything the build runs can read it; that is a
+#                limitation, documented on action.yml's nuget-auth-token
+#                input, not a boundary. It IS `env -u`'d from the dotnet
+#                tool install and the begin/end scanner invocations -
+#                none of those restore anything, so the credential has no
+#                use there; action.yml also keeps it out of the
+#                fetch/report steps after this one)
 set -euo pipefail
 
 : "${SONAR_HOST_URL:?SONAR_HOST_URL is required}"
@@ -325,9 +326,8 @@ scan_with_dotnet() {
   BUILD_LOG_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/dotnet-build-log.XXXXXX")"
   echo "Installing dotnet-sonarscanner ${version}..."
   # env -u NUGET_AUTH_TOKEN: this installs OUR OWN pinned tool, not the
-  # code under scan - scope the credential to build-command only (its
-  # description promises "build only"), the same direction SONAR_TOKEN is
-  # already scoped away from build-command below.
+  # code under scan, and has no use for the credential - don't hand it
+  # to more processes than the build that needs it.
   if ! env -u NUGET_AUTH_TOKEN "${DOTNET_ROOT_ENV_ARGS[@]}" dotnet tool install dotnet-sonarscanner --version "$version" --tool-path "$DOTNET_TOOL_DIR"; then
     fail scanner-install-failed "Could not install dotnet-sonarscanner ${version} (is the .NET SDK set up?)."
   fi
@@ -357,9 +357,9 @@ scan_with_dotnet() {
   #   container network handling below - sonar.host.url is passed through
   #   as-is either way.
   # env -u NUGET_AUTH_TOKEN on begin/end too: neither runs build-command or
-  # restores anything, so the credential has no use there - keep it scoped
-  # to build-command only, matching the secret's own "build only" promise
-  # (action.yml's nuget-auth-token input description).
+  # restores anything, so the credential has no use there. (Hygiene, not a
+  # boundary: build-command itself gets it - see action.yml's
+  # nuget-auth-token input.)
   if ! (cd "$ABS_PROJECT_BASE_DIR" && env -u NUGET_AUTH_TOKEN "${DOTNET_ROOT_ENV_ARGS[@]}" "$scanner" begin \
     "/k:${PROJECT_KEY}" \
     "/d:sonar.host.url=${SONAR_HOST_URL}" \
