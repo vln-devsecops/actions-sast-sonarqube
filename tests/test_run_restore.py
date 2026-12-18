@@ -189,11 +189,16 @@ def test_restore_build_server_shutdown_failure_is_a_warning_not_a_failure(harnes
 
 
 def test_restore_without_dotnet_on_path_skips_the_shutdown(harness):
-    (harness.bin_dir / "dotnet").unlink()
-    no_dotnet_path = os.pathsep.join(
-        p for p in harness.env["PATH"].split(os.pathsep) if not (Path(p) / "dotnet").exists()
-    )
-    result = harness.run(PATH=no_dotnet_path)
+    # A PATH of only the tools run_restore.sh uses: on GitHub's runners
+    # `dotnet` shares /usr/bin with bash, so dropping PATH entries that
+    # contain it would drop bash too.
+    tools = harness.tmp_path / "tools-without-dotnet"
+    tools.mkdir()
+    for tool in ("bash", "env", "dirname", "od", "tr", "grep", "sleep", "cat"):
+        found = shutil.which(tool)
+        assert found, f"{tool} is needed for this spec"
+        (tools / tool).symlink_to(found)
+    result = harness.run(PATH=str(tools))
     assert result.returncode == 0, result.stderr
     assert harness.dotnet_args() is None
 
