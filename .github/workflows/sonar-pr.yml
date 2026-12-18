@@ -244,18 +244,22 @@ on:
           Optional, scanner-mode dotnet only. Forwarded to action.yml's
           nuget-auth-token input on every scan this job runs - a credential
           for a private NuGet feed build-command needs to restore from.
-          Exposed to the build step only (see action.yml); never to begin/
-          end or any other step of this workflow. A pull_request from a
-          fork gets NO secrets at all except a read-only GITHUB_TOKEN
-          (GitHub's own behavior) - moot for the automatic case in dotnet
-          mode, since the fork-PR gate below blocks it before any build
-          runs, but still true for a maintainer-triggered workflow_dispatch
-          scan of a fork PR's build-command restoring from a private feed:
-          wire this secret through the caller's own `secrets:` block (or
-          `secrets: inherit`) if that scan needs it. A missing/empty value
-          here just means build-command restores from public feeds only;
-          the action already fails loudly on any build-command failure
-          rather than silently scanning nothing.
+          Never passed to begin/end or any other step of this workflow, but
+          readable by EVERYTHING build-command runs - the PR's own MSBuild
+          files and build scripts, NuGet package build tasks, analyzers and
+          source generators (see action.yml). Use only a narrowly scoped,
+          short-lived, read-only feed credential - never a signing key or a
+          key that can mint tokens. A pull_request from a fork gets NO
+          secrets at all except a read-only GITHUB_TOKEN (GitHub's own
+          behavior) - moot for the automatic case in dotnet mode, since the
+          fork-PR gate below blocks it before any build runs. A
+          maintainer-triggered workflow_dispatch scan of a fork PR is
+          different: it runs in this repository's context, so if the
+          caller wires this secret through (its own `secrets:` block or
+          `secrets: inherit`), the fork's build-command gets it. A
+          missing/empty value here just means build-command restores from
+          public feeds only; the action already fails loudly on any
+          build-command failure rather than silently scanning nothing.
         required: false
 
 jobs:

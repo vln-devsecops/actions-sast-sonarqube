@@ -148,18 +148,26 @@ inputs:
     default: "false"
   nuget-auth-token:
     description: >-
-      Optional, scanner-mode "dotnet" only. A token/API key for a private
+      Optional, scanner-mode "dotnet" only. A credential for a private
       NuGet feed build-command needs to restore from (e.g. a GitHub
-      Packages or Azure Artifacts PAT). Exposed as NUGET_AUTH_TOKEN to the
-      "Run SonarQube scan" step - and so to build-command, the same way
-      SONAR_TOKEN is NOT (see run_scan.sh's `env -u SONAR_TOKEN`) - but not
-      to any other step of this action (fetch/report run as separate
-      composite steps with their own `env:`). Empty by default: most
+      Packages or Azure Artifacts PAT). Passed as NUGET_AUTH_TOKEN to the
+      "Run SonarQube scan" step only (not to the fetch/report steps after
+      it), and removed from the scanner install, `begin` and `end` in that
+      step, so it reaches build-command. EVERYTHING build-command runs can
+      read it: the repository's own MSBuild files and build scripts, NuGet
+      package build tasks, analyzers and source generators - on a pull
+      request, that is the pull request's code and dependencies. Removing
+      it from build-command's own environment would not change that: it
+      stays readable from the parent process (e.g. /proc/<pid>/environ).
+      So use only a narrowly scoped, short-lived, read-only feed
+      credential here - never a signing key, a key that can mint tokens,
+      or a token with write access to anything. Empty by default: most
       callers restore from public NuGet feeds only. A pull_request from a
       fork gets no secrets at all (GitHub's own behavior, not this
       action's), so a private-feed restore fails loudly there rather than
-      scanning nothing - the action already fails the job on any
-      build-command failure.
+      scanning nothing. A maintainer-triggered workflow_dispatch scan DOES
+      get secrets, so there this credential is handed to the fork's code;
+      see the README's trust note.
     required: false
     default: ""
 
@@ -259,9 +267,11 @@ runs:
         BUILD_COMMAND: ${{ inputs.build-command }}
         IMPORT_ROSLYN_ISSUES: ${{ inputs.import-roslyn-issues }}
         # Inherited by build-command's own subshell (run_scan.sh does NOT
-        # `env -u` it, unlike SONAR_TOKEN) - never read by begin/end, since
-        # neither needs it, and never passed to the fetch/report steps
-        # below, which have their own `env:` and don't inherit this one's.
+        # `env -u` it, unlike SONAR_TOKEN) and so readable by everything
+        # the build runs - see the input's description. run_scan.sh removes
+        # it from the scanner install and begin/end, which don't need it;
+        # the fetch/report steps below have their own `env:` and don't
+        # inherit this one's.
         NUGET_AUTH_TOKEN: ${{ inputs.nuget-auth-token }}
       run: "$ACTION_PATH/scripts/run_scan.sh"
 

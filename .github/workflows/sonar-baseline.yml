@@ -114,12 +114,17 @@ on:
         description: >-
           Optional, scanner-mode dotnet only. Forwarded to action.yml's
           nuget-auth-token input - a credential for a private NuGet feed
-          build-command needs to restore from. Exposed to the build step
-          only (see action.yml). This job only ever runs on a push to a
-          baseline branch, never a fork PR, so the "fork PRs get no
-          secrets" caveat on sonar-pr.yml's equivalent secret doesn't apply
-          here - wire it through the caller's `secrets:` block (or
-          `secrets: inherit`) the same way regardless.
+          build-command needs to restore from. Never passed to begin/end
+          or any other step, but readable by EVERYTHING build-command runs
+          - the baseline branch's MSBuild files and build scripts, NuGet
+          package build tasks, analyzers and source generators (see
+          action.yml). Use only a narrowly scoped, short-lived, read-only
+          feed credential - never a signing key or a key that can mint
+          tokens. This job only ever runs on a push to a baseline branch,
+          never a fork PR, so the "fork PRs get no secrets" caveat on
+          sonar-pr.yml's equivalent secret doesn't apply here - wire it
+          through the caller's `secrets:` block (or `secrets: inherit`)
+          the same way regardless.
         required: false
 
 jobs:
