@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/vln-devsecops/actions-sast-sonarqube/compare/v1.5.0...v1.6.0) (2026-12-18)
+
+
+### Features
+
+* **dotnet:** add restore-command to keep nuget-auth-token out of build-command ([#85](https://github.com/vln-devsecops/actions-sast-sonarqube/issues/85)) ([9ff4509](https://github.com/vln-devsecops/actions-sast-sonarqube/commit/9ff45099a92b1cb56d1e21dac78a81ef02ac72fc))
+
 ## [1.5.0](https://github.com/vln-devsecops/actions-sast-sonarqube/compare/v1.4.0...v1.5.0) (2026-12-13)
 
 
