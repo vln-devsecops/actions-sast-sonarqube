@@ -1,0 +1,4 @@
+# Lets the scripts that source scripts/scan_common.sh be checked with it
+# (ShellCheck follows `# shellcheck source=` relative to the script).
+external-sources=true
+source-path=SCRIPTDIR

@@ -101,6 +101,17 @@ on:
           rejected otherwise - see action.yml's build-command input.
         type: string
         default: ""
+      restore-command:
+        description: >-
+          Forwarded to this job's scan. scanner-mode dotnet only, rejected
+          otherwise. Set it with nuget-auth-token: it restores in a step of
+          its own with the credential, and build-command (which should then
+          not restore again, e.g. "dotnet build --no-restore") runs without
+          it. Restore still evaluates the repository's own MSBuild files,
+          so it narrows the exposure rather than removing it - see
+          action.yml's restore-command input.
+        type: string
+        default: ""
       dotnet-version:
         description: Forwarded to this job's scan. See action.yml's dotnet-version input.
         type: string
@@ -244,6 +255,7 @@ jobs:
           fail-on-unanalyzed-languages: ${{ inputs.fail-on-unanalyzed-languages }}
           scanner-mode: ${{ inputs.scanner-mode }}
           build-command: ${{ inputs.build-command }}
+          restore-command: ${{ inputs.restore-command }}
           dotnet-version: ${{ inputs.dotnet-version }}
           import-roslyn-issues: ${{ inputs.import-roslyn-issues }}
           nuget-auth-token: ${{ secrets.nuget-auth-token }}
